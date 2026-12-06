@@ -1,0 +1,158 @@
+[
+ {
+  "name": "basic",
+  "file": "basic.csv",
+  "delimiter": ",",
+  "charset": "76"
+ },
+ {
+  "name": "quoted",
+  "file": "quoted.csv",
+  "delimiter": ",",
+  "charset": "76"
+ },
+ {
+  "name": "bare-quotes",
+  "file": "bare-quotes.csv",
+  "delimiter": ",",
+  "charset": "76"
+ },
+ {
+  "name": "after-quote",
+  "file": "after-quote.csv",
+  "delimiter": ",",
+  "charset": "76"
+ },
+ {
+  "name": "unterminated",
+  "file": "unterminated.csv",
+  "delimiter": ",",
+  "charset": "76"
+ },
+ {
+  "name": "trailing-delimiter",
+  "file": "trailing-delimiter.csv",
+  "delimiter": ",",
+  "charset": "76"
+ },
+ {
+  "name": "ragged",
+  "file": "ragged.csv",
+  "delimiter": ",",
+  "charset": "76"
+ },
+ {
+  "name": "no-final-newline",
+  "file": "no-final-newline.csv",
+  "delimiter": ",",
+  "charset": "76"
+ },
+ {
+  "name": "blank-lines",
+  "file": "blank-lines.csv",
+  "delimiter": ",",
+  "charset": "76"
+ },
+ {
+  "name": "lf-only",
+  "file": "lf-only.csv",
+  "delimiter": ",",
+  "charset": "76"
+ },
+ {
+  "name": "cr-only",
+  "file": "cr-only.csv",
+  "delimiter": ",",
+  "charset": "76"
+ },
+ {
+  "name": "bom",
+  "file": "bom.csv",
+  "delimiter": ",",
+  "charset": "76"
+ },
+ {
+  "name": "utf16le",
+  "file": "utf16le.tsv",
+  "delimiter": "\t",
+  "charset": "65535"
+ },
+ {
+  "name": "cp1252",
+  "file": "cp1252.csv",
+  "delimiter": ",",
+  "charset": "1"
+ },
+ {
+  "name": "semicolon",
+  "file": "semicolon.csv",
+  "delimiter": ";",
+  "charset": "76"
+ },
+ {
+  "name": "pipe",
+  "file": "pipe.csv",
+  "delimiter": "|",
+  "charset": "76"
+ },
+ {
+  "name": "tab",
+  "file": "tab.tsv",
+  "delimiter": "\t",
+  "charset": "76"
+ },
+ {
+  "name": "sep-line",
+  "file": "sep-line.csv",
+  "delimiter": ";",
+  "charset": "76"
+ },
+ {
+  "name": "formula",
+  "file": "formula.csv",
+  "delimiter": ",",
+  "charset": "76"
+ },
+ {
+  "name": "numbers",
+  "file": "numbers.csv",
+  "delimiter": ",",
+  "charset": "76"
+ },
+ {
+  "name": "text-numbers",
+  "file": "text-numbers.csv",
+  "delimiter": ",",
+  "charset": "76"
+ },
+ {
+  "name": "spaces",
+  "file": "spaces.csv",
+  "delimiter": ",",
+  "charset": "76"
+ },
+ {
+  "name": "unicode",
+  "file": "unicode.csv",
+  "delimiter": ",",
+  "charset": "76"
+ },
+ {
+  "name": "empty-fields",
+  "file": "empty-fields.csv",
+  "delimiter": ",",
+  "charset": "76"
+ },
+ {
+  "name": "quoted-newline-last",
+  "file": "quoted-newline-last.csv",
+  "delimiter": ",",
+  "charset": "76"
+ },
+ {
+  "name": "comma-in-quotes-detect",
+  "file": "comma-in-quotes-detect.csv",
+  "delimiter": ",",
+  "charset": "76"
+ }
+]

@@ -1,0 +1,112 @@
+# sheet4win
+
+A small, free spreadsheet for Windows that opens and saves Excel workbooks
+(.xlsx), CSV and tab separated text. Written in Go with
+[Windigo](https://github.com/rodrigocfd/windigo), drawn flat in the style of
+the other 4win apps, with a light and a dark theme that follow Windows.
+
+![sheet4win screenshot](screenshot1.png)
+
+## Features
+
+- A grid with frozen panes, merged cells, borders, fills, fonts, wrapped
+  text, hidden rows and columns, and text that flows into empty neighbours
+  the way Excel shows it. Numbers that do not fit show as `####`.
+- 267 Excel functions: maths, statistics, text, dates and times,
+  lookups (VLOOKUP, INDEX, MATCH, XLOOKUP), logic, finance and information,
+  and dynamic arrays such as UNIQUE, SORT and FILTER. Recalculation detects
+  circular references and handles long chains of formulas.
+- Excel number formats: thousands, decimals, currency, accounting,
+  percentages, fractions, scientific, dates and times, colours and
+  conditions, in the 1900 and the 1904 date system.
+- Typing works as in Excel: `12%`, `1,000`, `€ 5`, `2026-03-01`, `3/4`,
+  `1 PM` become numbers with a matching format, and `'007` stays text.
+- Editing in the cell or in the formula bar, with point mode: click or use
+  the arrow keys to put a reference in a formula. The references of the
+  formula being edited are outlined in colour.
+- Undo and redo of every change, also of inserting rows and columns,
+  sorting and sheet changes.
+- Insert and delete rows and columns, with formulas, names, merges and
+  frozen panes adjusted on every sheet. Formulas referring to deleted cells
+  get `#REF!`.
+- Copy, cut and paste within sheet4win keep formulas (shifted) and formats;
+  to and from other programs the clipboard holds tab separated text.
+  Paste values pastes without formulas and formats.
+- Autofill: drag the square at the corner of the selection to continue
+  numbers, dates, months, weekdays and text like `Item 7`, or to repeat
+  formulas. Ctrl+D and Ctrl+R fill down and right.
+- AutoSum (Alt+=), sort A to Z and Z to A (a header row stays on top),
+  find and replace, go to (Ctrl+G or the name box) and insert date and
+  time (Ctrl+; and Ctrl+Shift+;).
+- Sheets: add, rename (double-click the tab), duplicate, move and delete;
+  formulas follow renamed sheets.
+- The status bar shows the average, count and sum of the selection.
+- Zoom with Ctrl and the mouse wheel.
+
+## File formats
+
+| Format | Open | Save |
+| --- | --- | --- |
+| Excel workbook (.xlsx, .xlsm) | yes | .xlsx |
+| CSV (.csv) | yes | yes |
+| Tab separated text (.tsv, .tab, .txt) | yes | yes |
+| Apple Numbers (.numbers) | not yet | no |
+
+Excel files keep their sheets, formulas, styles, merged cells, column
+widths, row heights, hidden rows and columns, frozen panes and defined
+names. Functions sheet4win does not know keep the value Excel computed.
+
+CSV files are read the way Excel reads them: numbers, dates, percentages
+and currency become numbers; leading zeros and long digit strings stay
+text, so ZIP codes and account numbers are not damaged. The delimiter
+(comma, semicolon, tab or pipe) and the encoding (UTF-8 with or without a
+BOM, UTF-16 or Windows-1252) are detected, and saving keeps them. CSV is
+written as Excel writes it: the values as shown, UTF-8 with a BOM and CRLF
+line ends. Formulas in a CSV are read as text, not run. Saving a workbook
+with several sheets, formulas or formatting as CSV warns first.
+
+Apple Numbers files cannot be opened yet: export them from Numbers as Excel
+or CSV.
+
+## Command line
+
+`sheet4win-cli` converts between the formats and prints or evaluates sheets,
+on Windows, Linux and macOS:
+
+```
+sheet4win-cli in.csv out.xlsx                # convert
+sheet4win-cli -print book.xlsx               # print a sheet as tab separated text
+sheet4win-cli -sheet Months -print book.xlsx
+sheet4win-cli -eval "SUM(B:B)*2" book.xlsx   # evaluate a formula on a sheet
+```
+
+## Tests
+
+The non-Windows packages have a large test suite (`go test ./...`), with
+more than 3,300 tests and subtests and thousands more table cases:
+
+- 800 formula cases in `internal/formula/testdata/cases.txt`, most of them
+  checked against LibreOffice (`tools/genrefcalc`), plus tests of parsing,
+  reference rewriting, recalculation, circular references and very long
+  chains.
+- Number formats and input parsing, including a round trip of every date
+  up to 9999 in both date systems, and fuzz tests.
+- Excel reading and writing, with files made by LibreOffice
+  (`tools/genrefxlsx`), and CSV in every delimiter and encoding.
+- The editing layer: every operation with undo and redo, and a random
+  sequence of operations that is undone and redone and compared with
+  snapshots.
+
+## Building
+
+```
+go install github.com/tc-hib/go-winres@latest
+./run.sh        # build sheet4win.exe and run it with Wine
+./release.sh    # release, see the top of the script
+```
+
+The settings are stored in `%APPDATA%\sheet4win\settings.json`.
+
+## License
+
+MIT, see [LICENSE](LICENSE).

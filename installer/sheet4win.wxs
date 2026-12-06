@@ -1,0 +1,80 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  MSI definition, built with wixl (msitools) by release.sh:
+  wixl -a x64 -D Version=x.y.z -D FileVersion=x.y.z.b -D ExePath=... -D IconPath=... -o out.msi sheet4win.wxs
+  It installs per user, without admin rights, into %LOCALAPPDATA%\Programs\sheet4win.
+  The UpgradeCode must never change, so new versions replace old ones.
+-->
+<Wix xmlns="http://schemas.microsoft.com/wix/2006/wi">
+  <Product Id="*" Name="sheet4win" Language="1033" Version="$(var.Version)"
+           Manufacturer="Maussoft B.V." UpgradeCode="C3C37D2B-AFFD-4F00-8D3B-F0B2A49C2703">
+    <Package InstallerVersion="500" Compressed="yes" InstallScope="perUser"
+             Description="sheet4win $(var.Version)" Comments="A small spreadsheet for Excel, CSV and TSV files"/>
+    <Media Id="1" Cabinet="sheet4win.cab" EmbedCab="yes"/>
+    <MajorUpgrade AllowSameVersionUpgrades="yes"
+                  DowngradeErrorMessage="A newer version of sheet4win is already installed."/>
+
+    <Icon Id="sheet4win.ico" SourceFile="$(var.IconPath)"/>
+    <Property Id="ARPPRODUCTICON" Value="sheet4win.ico"/>
+    <Property Id="ARPURLINFOABOUT" Value="https://github.com/maussoft/sheet4win"/>
+
+    <Directory Id="TARGETDIR" Name="SourceDir">
+      <Directory Id="LocalAppDataFolder">
+        <Directory Id="ProgramsFolder" Name="Programs">
+          <Directory Id="INSTALLDIR" Name="sheet4win">
+            <!-- Per-user components need a registry key path, not the file. -->
+            <Component Id="MainExecutable" Guid="*" Win64="yes">
+              <!-- The version must be set: an unversioned file never replaces
+                   the versioned exe of the old install during an upgrade, and
+                   removing the old version then deletes it. -->
+              <File Id="sheet4win.exe" Name="sheet4win.exe" Source="$(var.ExePath)"
+                    DefaultVersion="$(var.FileVersion)"/>
+              <RemoveFolder Id="RemoveInstallDir" On="uninstall"/>
+              <RegistryValue Root="HKCU" Key="Software\sheet4win" Name="exe"
+                             Type="integer" Value="1" KeyPath="yes"/>
+            </Component>
+            <!-- "Open with" in Explorer offers sheet4win for spreadsheets, and
+                 "sheet4win" works in the Run box. Nothing is taken over: .xlsx,
+                 .csv and the other types keep the program they had. -->
+            <Component Id="OpenWith" Guid="*" Win64="yes">
+              <RegistryValue Root="HKCU" Key="Software\sheet4win" Name="openwith"
+                             Type="integer" Value="1" KeyPath="yes"/>
+              <RegistryValue Root="HKCU" Key="Software\Classes\Applications\sheet4win.exe"
+                             Name="FriendlyAppName" Type="string" Value="sheet4win"/>
+              <RegistryValue Root="HKCU" Key="Software\Classes\Applications\sheet4win.exe\shell\open\command"
+                             Type="string" Value="&quot;[INSTALLDIR]sheet4win.exe&quot; &quot;%1&quot;"/>
+              <RegistryValue Root="HKCU" Key="Software\Classes\Applications\sheet4win.exe\SupportedTypes"
+                             Name=".xlsx" Type="string" Value=""/>
+              <RegistryValue Root="HKCU" Key="Software\Classes\Applications\sheet4win.exe\SupportedTypes"
+                             Name=".xlsm" Type="string" Value=""/>
+              <RegistryValue Root="HKCU" Key="Software\Classes\Applications\sheet4win.exe\SupportedTypes"
+                             Name=".csv" Type="string" Value=""/>
+              <RegistryValue Root="HKCU" Key="Software\Classes\Applications\sheet4win.exe\SupportedTypes"
+                             Name=".tsv" Type="string" Value=""/>
+              <RegistryValue Root="HKCU" Key="Software\Classes\Applications\sheet4win.exe\SupportedTypes"
+                             Name=".tab" Type="string" Value=""/>
+              <RegistryValue Root="HKCU" Key="Software\Classes\Applications\sheet4win.exe\SupportedTypes"
+                             Name=".txt" Type="string" Value=""/>
+              <RegistryValue Root="HKCU" Key="Software\Microsoft\Windows\CurrentVersion\App Paths\sheet4win.exe"
+                             Type="string" Value="[INSTALLDIR]sheet4win.exe"/>
+            </Component>
+          </Directory>
+        </Directory>
+      </Directory>
+      <Directory Id="ProgramMenuFolder">
+        <Component Id="StartMenuShortcut" Guid="*">
+          <Shortcut Id="sheet4winShortcut" Name="sheet4win" Description="Spreadsheet"
+                    Target="[INSTALLDIR]sheet4win.exe" WorkingDirectory="INSTALLDIR"/>
+          <RegistryValue Root="HKCU" Key="Software\sheet4win" Name="installed"
+                         Type="integer" Value="1" KeyPath="yes"/>
+        </Component>
+      </Directory>
+    </Directory>
+
+    <Feature Id="Main" Level="1">
+      <ComponentRef Id="MainExecutable"/>
+      <ComponentRef Id="OpenWith"/>
+      <ComponentRef Id="StartMenuShortcut"/>
+    </Feature>
+  </Product>
+</Wix>

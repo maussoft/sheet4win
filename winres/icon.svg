@@ -1,0 +1,28 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256">
+  <!--
+    The sheet4win icon: a light green sheet with a dark green band at the
+    top and a grid of cells, one of them selected with a thick frame and
+    the small square of the fill handle. Everything sits on a 16 unit
+    grid, so it stays readable at 16 px. Rendered to PNG by tools/genicon.
+  -->
+
+  <!-- sheet and band -->
+  <rect x="16" y="32" width="224" height="192" rx="16" fill="#D7F0DF"/>
+  <path d="M32,32 H224 Q240,32 240,48 V80 H16 V48 Q16,32 32,32 Z" fill="#1E7145"/>
+
+  <!-- cells: three columns, three rows -->
+  <g fill="#8CCBA2">
+    <rect x="32" y="96" width="64" height="32" rx="4"/>
+    <rect x="112" y="96" width="48" height="32" rx="4"/>
+    <rect x="176" y="96" width="48" height="32" rx="4"/>
+    <rect x="32" y="144" width="64" height="32" rx="4"/>
+    <rect x="176" y="144" width="48" height="32" rx="4"/>
+    <rect x="32" y="192" width="64" height="16" rx="4"/>
+    <rect x="112" y="192" width="48" height="16" rx="4"/>
+    <rect x="176" y="192" width="48" height="16" rx="4"/>
+  </g>
+
+  <!-- the selected cell and its fill handle -->
+  <rect x="104" y="136" width="64" height="48" rx="6" fill="#FFFFFF" stroke="#0F5132" stroke-width="12"/>
+  <rect x="152" y="168" width="24" height="24" rx="4" fill="#0F5132"/>
+</svg>

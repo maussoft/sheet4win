@@ -1,0 +1,185 @@
+{
+ "sheets": [
+  {
+   "name": "Values",
+   "cells": {
+    "A1": {
+     "t": "n",
+     "v": 1.5
+    },
+    "A2": {
+     "t": "n",
+     "v": -42
+    },
+    "A3": {
+     "t": "s",
+     "v": "a  b"
+    },
+    "A4": {
+     "t": "s",
+     "v": "line1\nline2"
+    },
+    "A5": {
+     "t": "b",
+     "v": false
+    },
+    "A6": {
+     "t": "n",
+     "v": 45366
+    },
+    "A7": {
+     "t": "s",
+     "v": "Ünïcödé \u0026 \u003ctags\u003e 中文"
+    },
+    "B1": {
+     "t": "n",
+     "v": 3,
+     "f": "A1*2"
+    },
+    "B2": {
+     "t": "n",
+     "v": -40.5,
+     "f": "SUM(A1:A2)"
+    },
+    "B3": {
+     "t": "s",
+     "v": "xy",
+     "f": "CONCATENATE(\"x\",\"y\")"
+    },
+    "B4": {
+     "t": "b",
+     "v": true,
+     "f": "A1\u003e1"
+    },
+    "B5": {
+     "t": "e",
+     "v": "#DIV/0!",
+     "f": "1/0"
+    },
+    "B6": {
+     "t": "n",
+     "v": 0.25,
+     "style": {
+      "numFmt": "0%"
+     }
+    },
+    "C1": {
+     "t": "s",
+     "v": "bold",
+     "style": {
+      "bold": true
+     }
+    },
+    "C2": {
+     "t": "s",
+     "v": "italic red",
+     "style": {
+      "color": "FF0000",
+      "italic": true
+     }
+    },
+    "C3": {
+     "t": "s",
+     "v": "yellow",
+     "style": {
+      "fill": "FFFF00"
+     }
+    },
+    "C4": {
+     "t": "s",
+     "v": "center top wrap",
+     "style": {
+      "hAlign": 2,
+      "vAlign": 1,
+      "wrap": true
+     }
+    },
+    "C5": {
+     "t": "s",
+     "v": "boxed",
+     "style": {
+      "bottom": [
+       1,
+       ""
+      ],
+      "left": [
+       1,
+       ""
+      ],
+      "right": [
+       1,
+       ""
+      ],
+      "top": [
+       1,
+       ""
+      ]
+     }
+    },
+    "C6": {
+     "t": "n",
+     "v": 1234.5,
+     "style": {
+      "numFmt": "#,##0.00"
+     }
+    },
+    "D1": {
+     "t": "s",
+     "v": "merged"
+    },
+    "D6": {
+     "t": "s",
+     "v": "courier",
+     "style": {
+      "font": "Courier New",
+      "size": 14,
+      "strike": true,
+      "underline": true
+     }
+    }
+   },
+   "colWidths": {
+    "A": 68.25,
+    "B": 136.5
+   },
+   "rowHeights": {
+    "3": 36
+   },
+   "merges": [
+    "D1:E2"
+   ]
+  },
+  {
+   "name": "Second Sheet",
+   "cells": {
+    "A1": {
+     "t": "s",
+     "v": "x"
+    },
+    "A2": {
+     "t": "s",
+     "v": "hidden row"
+    },
+    "A3": {
+     "t": "n",
+     "v": 3
+    },
+    "B1": {
+     "t": "n",
+     "v": 2.5,
+     "f": "Values!A1+1"
+    },
+    "C1": {
+     "t": "s",
+     "v": "hidden col"
+    }
+   },
+   "hiddenCols": [
+    "C"
+   ],
+   "hiddenRows": [
+    2
+   ]
+  }
+ ]
+}

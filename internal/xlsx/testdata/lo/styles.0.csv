@@ -1,0 +1,46 @@
+bold,Text
+italic,Text
+underline,Text
+strike,Text
+all,Text
+arial,Text
+size14,Text
+size8.5,Text
+red,Text
+blue fill,Text
+yellow fill,Text
+h general,Text
+h left,Text
+h center,Text
+h right,Text
+h fill,Text
+h justify,Text
+v bottom,Text
+v top,Text
+v middle,Text
+wrap,a long text that wraps over lines
+indent,Text
+border 1,Text
+border 2,Text
+border 3,Text
+border 4,Text
+border 5,Text
+border 6,Text
+border colors,Text
+fmt 0.00,1234.5678
+"fmt #,##0",1234.5678
+"fmt #,##0.00",1234.5678
+fmt 0%,123456.78%
+fmt 0.00%,123456.78%
+fmt 0.00E+00,1234.5678
+fmt m/d/yyyy,05/18/1903 13:37:37
+fmt d-mmm-yy,05/18/1903 13:37:37
+fmt h:mm,29629:37:37.92
+fmt h:mm:ss,29629:37:37.92
+fmt [h]:mm:ss,29629:37:37.92
+fmt @,1234.5678
+"fmt #,##0.000",1234.5678
+fmt yyyy-mm-dd hh:mm,1903-05-18 13:37:37
+fmt 0.0;[Red]-0.0,1234.5678
+"fmt ""€""#,##0.00",1234.5678
+everything,1234.5678

@@ -1,0 +1,188 @@
+{
+ "sheets": [
+  {
+   "cells": {
+    "A1": {
+     "style": {
+      "bold": true
+     },
+     "t": "s",
+     "v": "bold"
+    },
+    "A10": {
+     "style": {
+      "color": "FF0000"
+     },
+     "t": "s",
+     "v": "indexed"
+    },
+    "A2": {
+     "style": {
+      "italic": true
+     },
+     "t": "s",
+     "v": "italic"
+    },
+    "A3": {
+     "style": {
+      "underline": true
+     },
+     "t": "s",
+     "v": "underline"
+    },
+    "A4": {
+     "style": {
+      "underline": true
+     },
+     "t": "s",
+     "v": "double underline"
+    },
+    "A5": {
+     "style": {
+      "strike": true
+     },
+     "t": "s",
+     "v": "strike"
+    },
+    "A6": {
+     "style": {
+      "color": "FF0000",
+      "font": "Arial",
+      "size": 14
+     },
+     "t": "s",
+     "v": "red arial 14"
+    },
+    "A7": {
+     "style": {
+      "fill": "92D050"
+     },
+     "t": "s",
+     "v": "fill"
+    },
+    "A8": {
+     "style": {
+      "color": "4F81BD"
+     },
+     "t": "s",
+     "v": "theme color"
+    },
+    "A9": {
+     "style": {
+      "color": "DCE6F2"
+     },
+     "t": "s",
+     "v": "tinted theme"
+    },
+    "B1": {
+     "style": {
+      "bottom": [
+       1,
+       ""
+      ],
+      "left": [
+       1,
+       ""
+      ],
+      "right": [
+       1,
+       ""
+      ],
+      "top": [
+       1,
+       ""
+      ]
+     },
+     "t": "s",
+     "v": "box"
+    },
+    "B2": {
+     "style": {
+      "bottom": [
+       5,
+       "FF0000"
+      ]
+     },
+     "t": "s",
+     "v": "thick red bottom"
+    },
+    "B3": {
+     "style": {
+      "bottom": [
+       7,
+       ""
+      ]
+     },
+     "t": "s",
+     "v": "hair"
+    },
+    "C1": {
+     "style": {
+      "hAlign": 2,
+      "vAlign": 2
+     },
+     "t": "s",
+     "v": "center"
+    },
+    "C2": {
+     "style": {
+      "wrap": true
+     },
+     "t": "s",
+     "v": "wrap"
+    },
+    "C3": {
+     "style": {
+      "hAlign": 3,
+      "indent": 3
+     },
+     "t": "s",
+     "v": "right indent"
+    },
+    "C4": {
+     "style": {
+      "vAlign": 1
+     },
+     "t": "s",
+     "v": "top"
+    },
+    "D1": {
+     "style": {
+      "numFmt": "0%"
+     },
+     "t": "n",
+     "v": 0.5
+    },
+    "D2": {
+     "style": {
+      "numFmt": "#,##0.00"
+     },
+     "t": "n",
+     "v": 1234.5
+    },
+    "D3": {
+     "style": {
+      "numFmt": "\"$\"#,##0.00_);[Red]\\(\"$\"#,##0.00\\)"
+     },
+     "t": "n",
+     "v": 1234.5
+    },
+    "D4": {
+     "style": {
+      "numFmt": "dd/mm/yyyy"
+     },
+     "t": "n",
+     "v": 45000
+    },
+    "D5": {
+     "style": {
+      "numFmt": "m/d/yyyy"
+     },
+     "t": "n",
+     "v": 45000
+    }
+   },
+   "name": "Sheet"
+  }
+ ]
+}

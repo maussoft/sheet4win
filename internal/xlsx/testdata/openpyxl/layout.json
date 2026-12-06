@@ -1,0 +1,55 @@
+{
+ "names": {
+  "Frozen rows!Local": "'Frozen rows'!$A$1",
+  "Things": "Layout!$A$1:$A$10"
+ },
+ "sheets": [
+  {
+   "cells": {
+    "A1": {
+     "t": "s",
+     "v": "r1c1"
+    },
+    "E10": {
+     "t": "s",
+     "v": "r10c5"
+    }
+   },
+   "colWidths": {
+    "A": 105,
+    "B": 28.5
+   },
+   "frozen": [
+    2,
+    1
+   ],
+   "hiddenCols": [
+    "D"
+   ],
+   "hiddenRows": [
+    4
+   ],
+   "merges": [
+    "A6:C7",
+    "E1:E3"
+   ],
+   "name": "Layout",
+   "rowHeights": {
+    "2": 30
+   }
+  },
+  {
+   "cells": {
+    "A1": {
+     "t": "s",
+     "v": "header"
+    }
+   },
+   "frozen": [
+    1,
+    0
+   ],
+   "name": "Frozen rows"
+  }
+ ]
+}
