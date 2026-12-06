@@ -38,16 +38,16 @@
     "#1": {
       "0000": {
         "fixed": {
-          "file_version": "0.1.2.2",
-          "product_version": "0.1.2.2"
+          "file_version": "0.1.3.3",
+          "product_version": "0.1.3.3"
         },
         "info": {
           "0409": {
             "FileDescription": "sheet4win",
-            "FileVersion": "0.1.2",
+            "FileVersion": "0.1.3",
             "OriginalFilename": "sheet4win.exe",
             "ProductName": "sheet4win",
-            "ProductVersion": "0.1.2"
+            "ProductVersion": "0.1.3"
           }
         }
       }
