@@ -12,6 +12,7 @@ import (
 
 	"github.com/maussoft/sheet4win/internal/book"
 	"github.com/maussoft/sheet4win/internal/csvio"
+	"github.com/maussoft/sheet4win/internal/diag"
 	"github.com/maussoft/sheet4win/internal/edit"
 	"github.com/maussoft/sheet4win/internal/sheet"
 	"github.com/rodrigocfd/windigo/co"
@@ -169,6 +170,7 @@ func (a *App) openDialog() {
 
 // open reads a workbook.
 func (a *App) open(path string) bool {
+	logged := diag.File("open", path)
 	restore := waitCursor()
 	data, err := os.ReadFile(path)
 	if err != nil {
@@ -176,11 +178,13 @@ func (a *App) open(path string) bool {
 		if os.IsNotExist(err) {
 			a.cfg.RemoveRecent(path)
 		}
+		logged(err)
 		a.fileError("open", path, err)
 		return false
 	}
 	d, err := book.Read(path, data)
 	restore()
+	logged(err)
 	switch {
 	case errors.Is(err, csvio.ErrTruncated):
 		a.wnd.Hwnd().MessageBox(fmt.Sprintf("%s has more rows or columns than a sheet holds (%d rows, %d columns). The rest was not loaded.",
@@ -325,12 +329,14 @@ func (a *App) write(path string, f book.Format) bool {
 	if f == book.CSV && a.fileFmt != book.CSV {
 		info = csvio.Info{Delimiter: rune(a.cfg.CSVDelimiter[0])}
 	}
+	logged := diag.File("save", path)
 	restore := waitCursor()
 	data, err := book.Write(a.doc.WB, f, a.si, info)
 	if err == nil {
 		err = writeFileAtomic(path, data)
 	}
 	restore()
+	logged(err)
 	if err != nil {
 		a.fileError("save", path, err)
 		return false

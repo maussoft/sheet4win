@@ -5,6 +5,7 @@ package ui
 import (
 	"context"
 	"fmt"
+	"log/slog"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -335,6 +336,7 @@ func (a *App) checkForUpdates() {
 	}
 	restore := waitCursor()
 	r, ok, err := update.Latest(context.Background(), a.version)
+	slog.Info("update check", "latest", r.Version, "err", err)
 	restore()
 	switch {
 	case err != nil:
@@ -358,6 +360,7 @@ func (a *App) checkForUpdates() {
 	}
 	restore = waitCursor()
 	path, err := update.Download(context.Background(), r, os.TempDir(), nil)
+	slog.Info("update download", "file", r.MsiName, "err", err)
 	restore()
 	if err == nil {
 		log := filepath.Join(os.TempDir(), "sheet4win-update.log")

@@ -10,7 +10,9 @@ import (
 	"runtime/debug"
 	"strings"
 
+	"github.com/maussoft/sheet4win/internal/diag"
 	"github.com/maussoft/sheet4win/internal/ui"
+	"github.com/maussoft/sheet4win/internal/update"
 	"github.com/rodrigocfd/windigo/co"
 	wui "github.com/rodrigocfd/windigo/ui"
 	"github.com/rodrigocfd/windigo/win"
@@ -21,9 +23,11 @@ var version = "dev"
 
 func main() {
 	runtime.LockOSThread() // the Win32 GUI is single-threaded
+	diag.Start("sheet4win", version, update.Verify)
 
 	defer func() {
 		if r := recover(); r != nil {
+			diag.Crash(r, debug.Stack())
 			report := fmt.Sprintf("%v\n\n%s", r, debug.Stack())
 			// Also in a file: the dialog cuts long traces off.
 			log := filepath.Join(os.TempDir(), "sheet4win-crash.log")
@@ -40,5 +44,5 @@ func main() {
 	defer win.CoUninitialize()
 
 	// The file to open; a path with spaces may come in pieces.
-	os.Exit(ui.Run(version, ui.Options{Path: strings.Join(os.Args[1:], " ")}))
+	diag.Exit(ui.Run(version, ui.Options{Path: strings.Join(os.Args[1:], " ")}))
 }

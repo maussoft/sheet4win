@@ -97,6 +97,12 @@ more than 3,300 tests and subtests and thousands more table cases:
   sequence of operations that is undone and redone and compared with
   snapshots.
 
+## Data
+
+sheet4win keeps no log. When you record a problem in bugs4win, sheet4win sends to
+it what you do and what it does, with pictures of its windows, until you stop the
+recording. What you type in password boxes is left out.
+
 ## Building
 
 ```
