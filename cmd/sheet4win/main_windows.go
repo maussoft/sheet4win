@@ -43,6 +43,11 @@ func main() {
 	win.CoInitializeEx(co.COINIT_APARTMENTTHREADED | co.COINIT_DISABLE_OLE1DDE)
 	defer win.CoUninitialize()
 
-	// The file to open; a path with spaces may come in pieces.
-	diag.Exit(ui.Run(version, ui.Options{Path: strings.Join(os.Args[1:], " ")}))
+	// The file to open; a path with spaces may come in pieces. "--demo" opens
+	// a workbook that is made up, for screenshots.
+	opts := ui.Options{Path: strings.Join(os.Args[1:], " ")}
+	if opts.Path == "--demo" || opts.Path == "/demo" {
+		opts = ui.Options{Demo: true}
+	}
+	diag.Exit(ui.Run(version, opts))
 }

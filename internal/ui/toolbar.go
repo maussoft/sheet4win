@@ -10,6 +10,7 @@ package ui
 // format lists are combo boxes on top of the format bar.
 
 import (
+	"strings"
 	"syscall"
 	"unsafe"
 
@@ -493,13 +494,14 @@ func (tb *Toolbar) paint() {
 		} else if i == tb.hotMenu {
 			roundRect(hdc, r, px(4), colors.hot, 0xFFFFFFFF)
 		}
-		u, _ := syscall.UTF16FromString(tb.menus[i])
+		text := tb.menus[i]
+		if !keyDown(co.VK_MENU) {
+			text = strings.ReplaceAll(text, "&", "") // Wine has no DT_HIDEPREFIX
+		}
+		u, _ := syscall.UTF16FromString(text)
 		procSetBkMode.Call(hdc, 1)
 		procSetTextColor.Call(hdc, uintptr(colors.text))
 		flags := uintptr(dtCenter | dtVCenter | dtSingleLine)
-		if !keyDown(co.VK_MENU) {
-			flags |= 0x00100000 // DT_HIDEPREFIX
-		}
 		rr := r
 		procDrawTextW.Call(hdc, uintptr(unsafe.Pointer(&u[0])), ^uintptr(0), uintptr(unsafe.Pointer(&rr)), flags)
 	}

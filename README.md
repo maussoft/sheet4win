@@ -108,10 +108,15 @@ recording. What you type in password boxes is left out.
 ```
 go install github.com/tc-hib/go-winres@latest
 ./run.sh        # build sheet4win.exe and run it with Wine
+./run.sh --demo # the same, with a workbook that is made up
 ./release.sh    # release, see the top of the script
 ```
 
-The settings are stored in `%APPDATA%\sheet4win\settings.json`.
+The settings are stored in `%APPDATA%\sheet4win\settings.json`. With `--demo`
+the settings are the defaults, and nothing is read or saved.
+
+`./screenshot.sh` makes the picture in this readme, with `--demo`
+in Wine and the title bar of Windows 11 drawn around it.
 
 ## License
 

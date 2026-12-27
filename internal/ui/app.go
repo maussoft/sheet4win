@@ -151,6 +151,7 @@ type App struct {
 	sb      *StatusBar
 	cfg     *config.Settings
 	cfgDir  string
+	demo    bool // keep no settings, see demo.go
 	version string
 
 	doc     *edit.Doc
@@ -175,13 +176,17 @@ type App struct {
 // Options are the command line arguments.
 type Options struct {
 	Path string
+	Demo bool // open with a workbook that is made up, and keep no settings
 }
 
 // Run shows the main window and returns the exit code.
 func Run(version string, opts Options) int {
-	a := &App{version: version, textColor: 0x0000C0, fillColor: 0x00FFFF, views: map[*sheet.Sheet]view{}}
-	a.cfgDir, _ = config.Dir()
-	a.cfg = config.Load(a.cfgDir)
+	a := &App{version: version, demo: opts.Demo, textColor: 0x0000C0, fillColor: 0x00FFFF, views: map[*sheet.Sheet]view{}}
+	a.cfg = config.Default()
+	if !a.demo {
+		a.cfgDir, _ = config.Dir()
+		a.cfg = config.Load(a.cfgDir)
+	}
 	a.doc = edit.New(sheet.New())
 	a.fileFmt = book.XLSX
 	initTheme()
@@ -1850,6 +1855,9 @@ func (a *App) showCommand() co.SW {
 }
 
 func (a *App) saveSettings() {
+	if a.demo {
+		return
+	}
 	h := a.wnd.Hwnd()
 	if wp, err := h.GetWindowPlacement(); err == nil {
 		rc := wp.RcNormalPosition
