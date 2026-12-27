@@ -12,6 +12,9 @@
 *.out
 coverage.*
 
+# Workbooks downloaded by compat.sh
+/compat/
+
 # Editors and OS
 .vscode/
 .idea/

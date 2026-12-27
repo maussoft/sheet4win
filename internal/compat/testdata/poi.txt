@@ -1,0 +1,49 @@
+47804.xlsx	name	"Sheet1"	A2 B2 C2 D2 E2 F2 G2 H2 I2
+52575_main.xlsx	name	"Tabelle1"	A1:A3
+54436.xlsx	name	"Sheet1"	A14
+56502.xlsx	name	"Tabelle1"	A4
+56574.xlsx	value	"Func"	A20:A29 J15:J19 K15:K19
+56688_4.xlsx	value	"Sheet1"	A2 B2
+56737.xlsx	name	"Uses"	C5 D2:D3 D5
+57535.xlsx	value	"Sheet1"	E5:E6
+58616.xlsx	open	"xlsx: not an Excel workbook: zip: not a valid zip file"	A1
+61495-test.xlsm	value	"TEST"	B1:B2
+DateFormatTests.xlsx	value	"Tests"	A2:A9 A14 A19:A28 A33 A38:A39 A41 A43:A46
+ElapsedFormatTests.xlsx	value	"Tests"	A4 A7:A8 A10:A11 A18 A21 A28 A32:A215
+FormatChoiceTests.xlsx	value	"Tests"	A3:A5 A10 A14 A16 A18 A22 A24 A26:A53
+FormatConditionTests.xlsx	value	"Tests"	A3:A5 A10 A14 A16 A18 A32 A34 A38 A40 A42 A44 A51:A54
+FormulaEvalTestData_Copy.xlsx	value	"EverythingTests"	D872 E296 E872 E1324 E1336 F128 F1340 G716 G936 G1336 G1340 G1344 H936 I264 I320 I1344 J264 J1328 J1344 K264 K936 K1340 L87 M87 M936
+GeneralFormatTests.xlsx	value	"Tests"	A13:A14 A18:A24 A33:A34 A47:A48 A52:A58 A67:A69 A71
+HsGetVal.xlsx	name	"Sheet1"	B5 C5
+LIBRE_OFFICE-128382-0.xlsx	value	"Basic features"	D22 E22
+NumberFormatApproxTests.xlsx	value	"Tests"	A2:A39 A41:A175 A177:A250
+NumberFormatTests.xlsx	value	"Tests"	A46 A82 A93 A97 A112 A118 A122:A126 A129:A158 A160:A163 A165:A196 A198:A332
+TextFormatTests.xlsx	value	"Tests"	A13:A20 A22:A29
+bug67784.xlsx	name	"Sheet1"	A6
+bug67784.xlsx	value	"Sheet1"	A7 A9
+clone_sheet.xlsx	name	"Arkusz1"	M6:M21
+clusterfuzz-testcase-minimized-POIFuzzer-5040805309710336.xlsx	open	"xlsx: not an Excel workbook: no workbook part"	A1
+clusterfuzz-testcase-minimized-POIXSSFFuzzer-4828727001088000.xlsx	open	"xlsx: not an Excel workbook: zip: not a valid zip file"	A1
+clusterfuzz-testcase-minimized-POIXSSFFuzzer-5089447305609216.xlsx	open	"xlsx: not an Excel workbook: zip: not a valid zip file"	A1
+clusterfuzz-testcase-minimized-POIXSSFFuzzer-5185049589579776.xlsx	open	"xlsx: not an Excel workbook: zip: not a valid zip file"	A1
+clusterfuzz-testcase-minimized-POIXSSFFuzzer-5937385319563264.xlsx	open	"xlsx: sheet \"Exp8\": zip: checksum error"	A1
+clusterfuzz-testcase-minimized-POIXSSFFuzzer-6123461607817216.xlsx	open	"xlsx: not an Excel workbook: zip: not a valid zip file"	A1
+clusterfuzz-testcase-minimized-POIXSSFFuzzer-6419366255919104.xlsx	open	"xlsx: not an Excel workbook: zip: not a valid zip file"	A1
+clusterfuzz-testcase-minimized-POIXSSFFuzzer-6448258963341312.xlsx	open	"xlsx: not an Excel workbook: zip: not a valid zip file"	A1
+clusterfuzz-testcase-minimized-XLSX2CSVFuzzer-5025401116950528.xlsx	open	"xlsx: not an Excel workbook: zip: not a valid zip file"	A1
+clusterfuzz-testcase-minimized-XLSX2CSVFuzzer-5542865479270400.xlsx	open	"xlsx: not an Excel workbook: zip: not a valid zip file"	A1
+clusterfuzz-testcase-minimized-XLSX2CSVFuzzer-5636439151607808.xlsx	open	"xlsx: not an Excel workbook: zip: not a valid zip file"	A1
+clusterfuzz-testcase-minimized-XLSX2CSVFuzzer-6504225896792064.xlsx	open	"xlsx: not an Excel workbook: zip: not a valid zip file"	A1
+clusterfuzz-testcase-minimized-XLSX2CSVFuzzer-6594557414080512.xlsx	open	"xlsx: not an Excel workbook: zip: not a valid zip file"	A1
+crash-274d6342e4842d61be0fb48eaadad6208ae767ae.xlsx	open	"xlsx: not an Excel workbook: zip: not a valid zip file"	A1
+crash-9bf3cd4bd6f50a8a9339d363c2c7af14b536865c.xlsx	open	"xlsx: not an Excel workbook: zip: not a valid zip file"	A1
+deep-data.xlsx	open	"xlsx: not an Excel workbook: zip: not a valid zip file"	A1
+link-external-workbook-b.xlsx	value	"Sheet0"	A1
+poc-shared-strings.xlsx	save	"Tabelle1"	A1:A3999 B1:B3999 C1:C3999
+poc-xmlbomb-empty.xlsx	save	"Tabelle1"	A1
+poc-xmlbomb.xlsx	save	"Tabelle1"	A1
+protected_passtika.xlsx	open	"xlsx: not an Excel workbook: zip: not a valid zip file"	A1
+ref-56737.xlsx	name	"Refs"	E3 G3 I3
+ref2-56737.xlsx	name	"Refs"	E3 E5 G3 G5 I3 I5
+testNames.xlsm	name	"Sheet1"	A5 B1 C1
+xlookup.xlsx	value	"Sheet2"	F2
