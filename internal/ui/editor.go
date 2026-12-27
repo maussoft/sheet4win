@@ -79,7 +79,7 @@ func (e *cellEditor) create() {
 func (e *cellEditor) active() bool { return e.on }
 
 func (e *cellEditor) style() sheet.Style {
-	return e.g.a.doc.WB.CellStyle(e.g.sheet(), e.g.cur)
+	return e.g.a.doc.WB.CellStyle(e.g.sheet(), e.g.active())
 }
 
 func (e *cellEditor) background() uint32 {
@@ -232,7 +232,11 @@ func (e *cellEditor) point(a, b sheet.Addr) {
 	if e.ptStart >= 0 && end == e.ptEnd {
 		s = e.ptStart
 	}
-	ref := sheet.Range{From: a, To: b}.Norm().String()
+	r := e.g.withMerges(sheet.Range{From: a, To: b}.Norm())
+	if m, ok := e.g.sheet().MergeAt(a); ok && m == r {
+		r.To = r.From // merged cells are one cell
+	}
+	ref := r.String()
 	if sh := e.g.a.pointSheet(); sh != "" {
 		ref = formula.QuoteSheet(sh) + "!" + ref
 	}

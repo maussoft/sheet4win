@@ -77,7 +77,7 @@ func (a *App) showFind(replace bool) {
 		a.closeFind()
 	}
 	// Start with the text of the active cell, when it is short.
-	if t := a.doc.Display(a.si, a.grid.cur).Text; t != "" && len(t) < 100 && !strings.ContainsAny(t, "\r\n") && f.what[0] == 0 {
+	if t := a.doc.Display(a.si, a.grid.active()).Text; t != "" && len(t) < 100 && !strings.ContainsAny(t, "\r\n") && f.what[0] == 0 {
 		u, _ := syscall.UTF16FromString(t)
 		copy(f.what[:len(f.what)-1], u)
 	}
@@ -140,7 +140,7 @@ func (a *App) findMessage(lParam win.LPARAM) {
 		a.afterChange()
 		a.findOwner().MessageBox(fmt.Sprintf("%d replacements made.", n), appName, co.MB_ICONINFORMATION)
 	case fr.flags&frReplace != 0:
-		if a.doc.Replace(a.si, a.grid.cur, what, with, o) {
+		if a.doc.Replace(a.si, a.grid.active(), what, with, o) {
 			a.afterChange()
 		}
 		o.Back = false
@@ -159,7 +159,7 @@ func (a *App) findOwner() win.HWND {
 
 // findText selects the next cell that has the text; Find wraps around.
 func (a *App) findText(what string, o edit.FindOptions) bool {
-	at, ok := a.doc.Find(a.si, a.grid.cur, what, o)
+	at, ok := a.doc.Find(a.si, a.grid.active(), what, o)
 	if !ok {
 		a.findOwner().MessageBox(fmt.Sprintf("Cannot find \"%s\".", what), appName, co.MB_ICONINFORMATION)
 		return false

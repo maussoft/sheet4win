@@ -28,9 +28,10 @@ type Grid struct {
 	ctl *ui.Control
 	a   *App
 
-	top, left int     // the first scrolled row and column (frozen ones come before)
-	zoom      float64 // 1 is 100%
-	cur, ext  sheet.Addr
+	top, left int        // the first scrolled row and column (frozen ones come before)
+	zoom      float64    // 1 is 100%
+	cur, ext  sheet.Addr // cur may be any cell of a merge, see active
+	kept      keptSel
 
 	drag     dragKind
 	dragAt   int     // the header being resized
@@ -298,9 +299,56 @@ func (g *Grid) hit(pt win.POINT) (hitKind, sheet.Addr) {
 
 // ---- selection ----
 
-// sel is the selected range, grown to cover the merges it touches.
+// keptSel is a selection that stays while Enter and Tab move the active cell
+// inside it. It counts as long as the grid has these corners.
+type keptSel struct {
+	r        sheet.Range
+	s        *sheet.Sheet
+	cur, ext sheet.Addr
+}
+
+// sel is the selected range, grown to cover the merges it touches. Whole
+// rows and columns do not grow: a title over the columns would select all.
 func (g *Grid) sel() sheet.Range {
-	return g.withMerges(sheet.Range{From: g.cur, To: g.ext}.Norm())
+	if k := g.kept; k.s != nil && k.s == g.sheet() && k.cur == g.cur && k.ext == g.ext {
+		return k.r
+	}
+	r := sheet.Range{From: g.cur, To: g.ext}.Norm()
+	if g.fullCols() || g.fullRows() {
+		return r
+	}
+	return g.withMerges(r)
+}
+
+// moveInSel makes a cell of the selection the active one.
+func (g *Grid) moveInSel(a sheet.Addr) {
+	r := g.sel()
+	g.cur = a
+	g.kept = keptSel{r, g.sheet(), g.cur, g.ext}
+	g.scrollTo(a)
+	g.changed()
+}
+
+// active is the active cell: of merged cells the first one, which has their
+// contents.
+func (g *Grid) active() sheet.Addr { return g.cellAt(g.cur) }
+
+// cellAt is the cell that shows at a: the first one of its merge, if merged.
+func (g *Grid) cellAt(a sheet.Addr) sheet.Addr {
+	if m, ok := g.sheet().MergeAt(a); ok {
+		return m.From
+	}
+	return a
+}
+
+// oneCell tells whether one cell is selected; merged cells are one.
+func (g *Grid) oneCell() bool {
+	r := g.sel()
+	if r.From == r.To {
+		return true
+	}
+	m, ok := g.sheet().MergeAt(g.cur)
+	return ok && m == r
 }
 
 func (g *Grid) withMerges(r sheet.Range) sheet.Range {
@@ -330,7 +378,7 @@ func (g *Grid) SelectRange(a, b sheet.Addr) {
 		x.Col = min(max(x.Col, 0), sheet.MaxCols-1)
 		return x
 	}
-	g.cur, g.ext = clamp(a), clamp(b)
+	g.cur, g.ext, g.kept = clamp(a), clamp(b), keptSel{}
 	g.scrollTo(g.ext)
 	g.changed()
 }
@@ -400,7 +448,7 @@ func (g *Grid) scrollTo(a sheet.Addr) {
 func (g *Grid) Reset() {
 	s := g.sheet()
 	g.top, g.left = s.FrozenRows, s.FrozenCols
-	g.cur, g.ext = sheet.Addr{}, sheet.Addr{}
+	g.cur, g.ext, g.kept = sheet.Addr{}, sheet.Addr{}, keptSel{}
 	g.updateScroll()
 	g.changed()
 }
@@ -550,7 +598,7 @@ func (g *Grid) events() {
 		pt := p.CursorPos()
 		where := hitCell
 		if pt.X == -1 && pt.Y == -1 {
-			if rc, ok := g.rangeRect(sheet.Range{From: g.cur, To: g.cur}, g.rows(), g.cols()); ok {
+			if rc, ok := g.cellRect(g.cur, g.rows(), g.cols()); ok {
 				pt = win.POINT{X: rc.Left + px(8), Y: rc.Bottom}
 			}
 			g.Hwnd().ClientToScreenPt(&pt)
@@ -610,12 +658,12 @@ func (g *Grid) setZoom(z float64) {
 }
 
 func (g *Grid) fullCols() bool {
-	r := g.sel()
+	r := sheet.Range{From: g.cur, To: g.ext}.Norm()
 	return r.From.Row == 0 && r.To.Row == sheet.MaxRows-1
 }
 
 func (g *Grid) fullRows() bool {
-	r := g.sel()
+	r := sheet.Range{From: g.cur, To: g.ext}.Norm()
 	return r.From.Col == 0 && r.To.Col == sheet.MaxCols-1
 }
 
@@ -640,13 +688,16 @@ func (g *Grid) mouseDown(p ui.WmMouse) {
 		return
 	}
 	if kind == hitCell && keyDown(co.VK_CONTROL) {
-		if t, l := g.a.rulesOf().Link(a); t+l != "" {
+		if t, l := g.a.rulesOf().Link(g.cellAt(a)); t+l != "" {
 			g.Select(a)
-			g.a.openLink(a)
+			g.a.openLink(g.cellAt(a))
 			return
 		}
 	}
 	shift := p.HasShift()
+	if kind == hitCell || kind == hitColHeader || kind == hitRowHeader {
+		g.kept = keptSel{}
+	}
 	switch kind {
 	case hitCorner:
 		g.SelectRange(sheet.Addr{}, sheet.Addr{Row: sheet.MaxRows - 1, Col: sheet.MaxCols - 1})
@@ -792,10 +843,8 @@ func (g *Grid) endDrag(apply bool) {
 	case dragFill:
 		if g.hasFill {
 			g.a.fill(g.sel(), g.fillTo, keyDown(co.VK_CONTROL))
-			g.ext = g.fillTo.To
-			if g.fillTo.From != g.sel().From {
-				g.cur, g.ext = g.fillTo.From, g.fillTo.To
-			}
+			g.ext, g.kept = g.fillTo.To, keptSel{}
+			g.cur = g.fillTo.From
 		}
 		g.hasFill = false
 	case dragPoint:
@@ -839,7 +888,7 @@ func (g *Grid) key(vk co.VK) {
 			to = g.step(from, dr, dc)
 		}
 		if shift {
-			g.ext = to
+			g.ext, g.kept = to, keptSel{}
 			g.scrollTo(to)
 			g.changed()
 		} else {
@@ -876,7 +925,7 @@ func (g *Grid) key(vk co.VK) {
 		to.Row = min(max(to.Row+n, 0), sheet.MaxRows-1)
 		g.fixScroll()
 		if shift {
-			g.ext = to
+			g.ext, g.kept = to, keptSel{}
 			g.scrollTo(to)
 			g.changed()
 		} else {
@@ -888,7 +937,7 @@ func (g *Grid) key(vk co.VK) {
 			to = sheet.Addr{}
 		}
 		if shift {
-			g.ext = to
+			g.ext, g.kept = to, keptSel{}
 			g.scrollTo(to)
 			g.changed()
 		} else {
@@ -899,7 +948,7 @@ func (g *Grid) key(vk co.VK) {
 			rows, cols := g.sheet().Used()
 			to := sheet.Addr{Row: max(rows-1, 0), Col: max(cols-1, 0)}
 			if shift {
-				g.ext = to
+				g.ext, g.kept = to, keptSel{}
 				g.scrollTo(to)
 				g.changed()
 			} else {
@@ -924,9 +973,11 @@ func (g *Grid) key(vk co.VK) {
 		if ctrl && shift {
 			g.SelectRange(sheet.Addr{}, sheet.Addr{Row: sheet.MaxRows - 1, Col: sheet.MaxCols - 1})
 		} else if ctrl {
-			g.SelectRange(sheet.Addr{Row: 0, Col: g.cur.Col}, sheet.Addr{Row: sheet.MaxRows - 1, Col: g.ext.Col})
+			r := g.sel()
+			g.SelectRange(sheet.Addr{Row: 0, Col: r.From.Col}, sheet.Addr{Row: sheet.MaxRows - 1, Col: r.To.Col})
 		} else if shift {
-			g.SelectRange(sheet.Addr{Row: g.cur.Row, Col: 0}, sheet.Addr{Row: g.ext.Row, Col: sheet.MaxCols - 1})
+			r := g.sel()
+			g.SelectRange(sheet.Addr{Row: r.From.Row, Col: 0}, sheet.Addr{Row: r.To.Row, Col: sheet.MaxCols - 1})
 		}
 	case co.VK_APPS:
 	}
@@ -943,23 +994,11 @@ func (g *Grid) char(r rune) {
 	g.a.startEdit(string(r), false, true)
 }
 
-// step moves one cell, over hidden rows and columns and merges.
+// step moves one cell, over hidden rows and columns and merges. It may end
+// on any cell of a merge.
 func (g *Grid) step(a sheet.Addr, dr, dc int) sheet.Addr {
 	s := g.sheet()
-	if m, ok := s.MergeAt(a); ok {
-		if dr > 0 {
-			a.Row = m.To.Row
-		}
-		if dc > 0 {
-			a.Col = m.To.Col
-		}
-		if dr < 0 {
-			a.Row = m.From.Row
-		}
-		if dc < 0 {
-			a.Col = m.From.Col
-		}
-	}
+	a = g.mergeEdge(a, dr, dc)
 	for {
 		n := sheet.Addr{Row: a.Row + dr, Col: a.Col + dc}
 		if n.Row < 0 || n.Col < 0 || n.Row >= sheet.MaxRows || n.Col >= sheet.MaxCols {
@@ -970,8 +1009,23 @@ func (g *Grid) step(a sheet.Addr, dr, dc int) sheet.Addr {
 			break
 		}
 	}
-	if m, ok := s.MergeAt(a); ok {
-		a = m.From
+	return a
+}
+
+// mergeEdge is the last cell of the merge at a in a direction. The other
+// coordinate stays, so that moving on goes back to the same row or column.
+func (g *Grid) mergeEdge(a sheet.Addr, dr, dc int) sheet.Addr {
+	m, ok := g.sheet().MergeAt(a)
+	switch {
+	case !ok:
+	case dr > 0:
+		a.Row = m.To.Row
+	case dr < 0:
+		a.Row = m.From.Row
+	case dc > 0:
+		a.Col = m.To.Col
+	case dc < 0:
+		a.Col = m.From.Col
 	}
 	return a
 }
@@ -982,7 +1036,9 @@ func (g *Grid) step(a sheet.Addr, dr, dc int) sheet.Addr {
 func (g *Grid) jump(a sheet.Addr, dr, dc int) sheet.Addr {
 	s := g.sheet()
 	rows, cols := s.Extent()
+	a = g.mergeEdge(a, dr, dc)
 	filled := func(x sheet.Addr) bool {
+		x = g.cellAt(x)
 		return s.Value(x).Kind != sheet.Empty || s.Cell(x) != nil && s.Cell(x).Formula != ""
 	}
 	inside := func(x sheet.Addr) bool {
@@ -1504,7 +1560,7 @@ func (g *Grid) paintSelection(hdc uintptr, rows, cols []span) {
 		}
 	}
 	// The cells that the array formula of the active cell fills.
-	if area, ok := g.sheet().SpillAt(g.cur); ok && !g.ed.active() {
+	if area, ok := g.sheet().SpillAt(g.active()); ok && !g.ed.active() {
 		if ab, ok := g.rangeRect(area, rows, cols); ok {
 			frame(hdc, win.RECT{Left: ab.Left - 1, Top: ab.Top - 1, Right: ab.Right, Bottom: ab.Bottom}, colors.spill)
 		}
@@ -1524,6 +1580,9 @@ func (g *Grid) paintSelection(hdc uintptr, rows, cols []span) {
 	// The references of a formula being edited.
 	if g.ed.active() {
 		for i, r := range g.ed.refs() {
+			if r.From == r.To {
+				r = g.withMerges(r)
+			}
 			if rb, ok := g.rangeRect(r, rows, cols); ok {
 				c := refColors[i%len(refColors)]
 				frame(hdc, win.RECT{Left: rb.Left - 1, Top: rb.Top - 1, Right: rb.Right, Bottom: rb.Bottom}, c)
@@ -1541,7 +1600,7 @@ var refColors = []uint32{0x00D47800, 0x002020E0, 0x00A040A0, 0x00008000, 0x00008
 // text keeps its colour.
 func (g *Grid) tintSelection(hdc uintptr, rows, cols []span) {
 	sel := g.sel()
-	if sel.Rows()*sel.Cols() == 1 || g.withMerges(sheet.Range{From: g.cur, To: g.cur}) == sel {
+	if g.oneCell() {
 		return
 	}
 	box, ok := g.rangeRect(sel, rows, cols)
@@ -1552,7 +1611,7 @@ func (g *Grid) tintSelection(hdc uintptr, rows, cols []span) {
 	if active, ok := g.cellRect(g.cur, rows, cols); ok {
 		active.Right--
 		active.Bottom--
-		g.fillCell(hdc, g.cur, active, true)
+		g.fillCell(hdc, g.active(), active, true)
 	}
 }
 

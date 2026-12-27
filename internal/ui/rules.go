@@ -111,11 +111,11 @@ func (g *Grid) paintMarks(hdc uintptr, rows, cols []span) {
 // listButton is the place of the button beside the active cell, when it has a
 // list of values.
 func (g *Grid) listButton(rows, cols []span) (win.RECT, bool) {
-	v := g.a.rulesOf().Validation(g.cur)
+	v := g.a.rulesOf().Validation(g.active())
 	if v == nil || !v.IsList() || g.ed.active() {
 		return win.RECT{}, false
 	}
-	box, ok := g.cellRect(g.cur, rows, cols)
+	box, ok := g.cellRect(g.active(), rows, cols)
 	if !ok {
 		return win.RECT{}, false
 	}
@@ -125,7 +125,7 @@ func (g *Grid) listButton(rows, cols []span) (win.RECT, bool) {
 // chooseValue shows the list of the active cell; false when it has none.
 func (g *Grid) chooseValue() bool {
 	a := g.a
-	list := a.rulesOf().Choices(g.cur)
+	list := a.rulesOf().Choices(g.active())
 	if len(list) == 0 {
 		return false
 	}
@@ -135,7 +135,7 @@ func (g *Grid) chooseValue() bool {
 		appendMenu(m, mfString, uintptr(i+1), strings.ReplaceAll(s, "&", "&&"))
 	}
 	pt := win.POINT{X: px(8), Y: px(8)}
-	if box, ok := g.cellRect(g.cur, g.rows(), g.cols()); ok {
+	if box, ok := g.cellRect(g.active(), g.rows(), g.cols()); ok {
 		pt = win.POINT{X: box.Left, Y: box.Bottom}
 	}
 	g.Hwnd().ClientToScreenPt(&pt)
@@ -143,7 +143,7 @@ func (g *Grid) chooseValue() bool {
 	if i < 1 || i > len(list) {
 		return true
 	}
-	if err := a.doc.Input(a.si, g.cur, list[i-1]); err != nil {
+	if err := a.doc.Input(a.si, g.active(), list[i-1]); err != nil {
 		a.wnd.Hwnd().MessageBox(sentence(err), appName, co.MB_ICONEXCLAMATION)
 	}
 	a.afterChange()
@@ -209,13 +209,13 @@ func (a *App) openLink(at sheet.Addr) bool {
 func (a *App) cellHint() string {
 	r := a.rulesOf()
 	one := func(s string) string { return strings.Join(strings.Fields(s), " ") }
-	if n := r.Note(a.grid.cur); n != "" {
+	if n := r.Note(a.grid.active()); n != "" {
 		return "Note: " + one(n)
 	}
-	if v := r.Validation(a.grid.cur); v != nil && v.Prompt+v.PromptTitle != "" {
+	if v := r.Validation(a.grid.active()); v != nil && v.Prompt+v.PromptTitle != "" {
 		return one(v.PromptTitle + " " + v.Prompt)
 	}
-	if target, place := r.Link(a.grid.cur); target+place != "" {
+	if target, place := r.Link(a.grid.active()); target+place != "" {
 		return "Ctrl+click opens " + target + place
 	}
 	return ""

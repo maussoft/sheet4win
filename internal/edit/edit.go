@@ -340,6 +340,9 @@ func (d *Doc) InputRange(si int, r sheet.Range, text string) error {
 	for row := r.From.Row; row <= r.To.Row; row++ {
 		for col := r.From.Col; col <= r.To.Col; col++ {
 			a := sheet.Addr{Row: row, Col: col}
+			if m, ok := d.WB.Sheets[si].MergeAt(a); ok && m.From != a {
+				continue // hidden under the merge
+			}
 			d.put(si, a, p, row-r.From.Row, col-r.From.Col)
 		}
 	}

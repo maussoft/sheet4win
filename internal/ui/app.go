@@ -467,13 +467,13 @@ type view struct {
 func (a *App) selectionChanged() {
 	g := a.grid
 	if !g.ed.active() {
-		text, other := a.doc.BarText(a.si, g.cur)
+		text, other := a.doc.BarText(a.si, g.active())
 		a.fb.setGrey(other)
 		a.fb.SetText(text)
 	}
 	sel := g.sel()
-	name := g.cur.String()
-	if g.drag == dragCells || g.drag == dragRows || g.drag == dragCols {
+	name := g.active().String()
+	if g.drag == dragCells && !g.oneCell() || g.drag == dragRows || g.drag == dragCols {
 		name = fmt.Sprintf("%dR x %dC", sel.Rows(), sel.Cols())
 	}
 	a.fb.SetName(name)
@@ -515,7 +515,7 @@ func (a *App) updateStatus() {
 
 // shown formats a number of the status bar in the active cell's format.
 func (a *App) shown(f float64) string {
-	format := a.doc.WB.CellStyle(a.sheet(), a.grid.cur).NumFmt
+	format := a.doc.WB.CellStyle(a.sheet(), a.grid.active()).NumFmt
 	if format == "" || numfmt.IsText(format) {
 		return sheet.FormatGeneral(f)
 	}
@@ -526,7 +526,7 @@ func (a *App) shown(f float64) string {
 func (a *App) updateFormat() {
 	a.updating = true
 	defer func() { a.updating = false }()
-	st := a.doc.WB.CellStyle(a.sheet(), a.grid.cur)
+	st := a.doc.WB.CellStyle(a.sheet(), a.grid.active())
 	a.tb.SetChecked(cmdBold, st.Bold)
 	a.tb.SetChecked(cmdItalic, st.Italic)
 	a.tb.SetChecked(cmdUnderline, st.Underline)
@@ -578,7 +578,7 @@ func (a *App) startEdit(text string, keep, enterMode bool) {
 		return
 	}
 	if keep {
-		text = a.doc.EditText(a.si, g.cur)
+		text = a.doc.EditText(a.si, g.active())
 	}
 	a.editSheet = a.si
 	g.scrollTo(g.cur)
@@ -632,12 +632,12 @@ func (a *App) commitEdit(dr, dc int) bool {
 		a.switchSheetKeepEdit(a.editSheet)
 	}
 	version := a.doc.Version()
-	if err := a.doc.Input(a.si, g.cur, text); err != nil {
+	if err := a.doc.Input(a.si, g.active(), text); err != nil {
 		a.wnd.Hwnd().MessageBox(err.Error(), appName, co.MB_ICONEXCLAMATION)
 		g.ed.focus()
 		return false
 	}
-	if !a.checkInput(g.cur, version) {
+	if !a.checkInput(g.active(), version) {
 		g.ed.focus()
 		return false
 	}
@@ -685,6 +685,22 @@ func (a *App) switchSheetKeepEdit(i int) {
 	a.tabs.Show()
 }
 
+// nextIn is the cell after c in a range, down (or up) its columns or along
+// its rows, starting again at the end.
+func nextIn(r sheet.Range, c sheet.Addr, dr, dc int) sheet.Addr {
+	rows, cols := r.Rows(), r.Cols()
+	row, col := c.Row-r.From.Row, c.Col-r.From.Col
+	n := rows * cols
+	if dr != 0 {
+		i := (col*rows + row + dr + n) % n
+		row, col = i%rows, i/rows
+	} else {
+		i := (row*cols + col + dc + n) % n
+		row, col = i/cols, i%cols
+	}
+	return sheet.Addr{Row: r.From.Row + row, Col: r.From.Col + col}
+}
+
 // advance moves the active cell after Enter or Tab: within the
 // selection when it has more than one cell, as in Excel.
 func (a *App) advance(dr, dc int) {
@@ -692,39 +708,13 @@ func (a *App) advance(dr, dc int) {
 	if dr == 0 && dc == 0 {
 		return
 	}
-	sel := g.sel()
-	if sel.Rows()*sel.Cols() > 1 && !g.fullCols() && !g.fullRows() {
-		c := g.cur
-		if dr != 0 {
-			c.Row += dr
-			if c.Row > sel.To.Row {
-				c.Row, c.Col = sel.From.Row, c.Col+1
-				if c.Col > sel.To.Col {
-					c.Col = sel.From.Col
-				}
-			} else if c.Row < sel.From.Row {
-				c.Row, c.Col = sel.To.Row, c.Col-1
-				if c.Col < sel.From.Col {
-					c.Col = sel.To.Col
-				}
-			}
-		} else {
-			c.Col += dc
-			if c.Col > sel.To.Col {
-				c.Col, c.Row = sel.From.Col, c.Row+1
-				if c.Row > sel.To.Row {
-					c.Row = sel.From.Row
-				}
-			} else if c.Col < sel.From.Col {
-				c.Col, c.Row = sel.To.Col, c.Row-1
-				if c.Row < sel.From.Row {
-					c.Row = sel.To.Row
-				}
-			}
+	if !g.oneCell() && !g.fullCols() && !g.fullRows() {
+		c := nextIn(g.sel(), g.active(), dr, dc)
+		// Merged cells are visited once, at their first cell.
+		for g.cellAt(c) != c {
+			c = nextIn(g.sel(), c, dr, dc)
 		}
-		g.cur = c
-		g.scrollTo(c)
-		g.changed()
+		g.moveInSel(c)
 		return
 	}
 	g.Select(g.step(g.cur, dr, dc))
@@ -867,23 +857,23 @@ func (a *App) command(id uint16) {
 	case cmdFindNext:
 		a.findNext()
 	case cmdGoTo:
-		if s, ok := a.inputDialog("Go to", "Reference (A1, B2:D9 or a name):", g.cur.String()); ok {
+		if s, ok := a.inputDialog("Go to", "Reference (A1, B2:D9 or a name):", g.active().String()); ok {
 			a.goTo(s)
 		}
 	case cmdBold:
-		on := !a.doc.WB.CellStyle(a.sheet(), g.cur).Bold
+		on := !a.doc.WB.CellStyle(a.sheet(), g.active()).Bold
 		a.format("Bold", func(s *sheet.Style) { s.Bold = on })
 	case cmdItalic:
-		on := !a.doc.WB.CellStyle(a.sheet(), g.cur).Italic
+		on := !a.doc.WB.CellStyle(a.sheet(), g.active()).Italic
 		a.format("Italic", func(s *sheet.Style) { s.Italic = on })
 	case cmdUnderline:
-		on := !a.doc.WB.CellStyle(a.sheet(), g.cur).Underline
+		on := !a.doc.WB.CellStyle(a.sheet(), g.active()).Underline
 		a.format("Underline", func(s *sheet.Style) { s.Underline = on })
 	case cmdStrike:
-		on := !a.doc.WB.CellStyle(a.sheet(), g.cur).Strike
+		on := !a.doc.WB.CellStyle(a.sheet(), g.active()).Strike
 		a.format("Strikethrough", func(s *sheet.Style) { s.Strike = on })
 	case cmdGrow, cmdShrink:
-		size := a.doc.WB.CellStyle(a.sheet(), g.cur).FontSize()
+		size := a.doc.WB.CellStyle(a.sheet(), g.active()).FontSize()
 		next := nextSize(size, id == cmdGrow)
 		a.format("Font size", func(s *sheet.Style) { s.Size = next })
 	case cmdTextColor:
@@ -896,7 +886,7 @@ func (a *App) command(id uint16) {
 		a.borders(menuBorder + 1)
 	case cmdAlignLeft, cmdAlignCenter, cmdAlignRight:
 		al := map[uint16]uint8{cmdAlignLeft: sheet.AlignLeft, cmdAlignCenter: sheet.AlignCenter, cmdAlignRight: sheet.AlignRight}[id]
-		if a.doc.WB.CellStyle(a.sheet(), g.cur).HAlign == al {
+		if a.doc.WB.CellStyle(a.sheet(), g.active()).HAlign == al {
 			al = sheet.AlignGeneral
 		}
 		a.format("Align", func(s *sheet.Style) { s.HAlign = al })
@@ -904,7 +894,7 @@ func (a *App) command(id uint16) {
 		al := map[uint16]uint8{cmdAlignTop: sheet.VAlignTop, cmdAlignMiddle: sheet.VAlignMiddle, cmdAlignBottom: sheet.VAlignBottom}[id]
 		a.format("Align", func(s *sheet.Style) { s.VAlign = al })
 	case cmdWrap:
-		on := !a.doc.WB.CellStyle(a.sheet(), g.cur).Wrap
+		on := !a.doc.WB.CellStyle(a.sheet(), g.active()).Wrap
 		a.format("Wrap text", func(s *sheet.Style) { s.Wrap = on })
 	case cmdMerge:
 		if _, merged := a.sheet().MergeAt(g.cur); merged {
@@ -1031,8 +1021,9 @@ func (a *App) command(id uint16) {
 		if s.FrozenRows > 0 || s.FrozenCols > 0 {
 			a.doc.Freeze(si, 0, 0)
 		} else {
-			rows, cols := g.cur.Row-g.top, g.cur.Col-g.left
-			if g.cur.Row == 0 && g.cur.Col == 0 { // freeze the top row
+			at := g.active()
+			rows, cols := at.Row-g.top, at.Col-g.left
+			if at.Row == 0 && at.Col == 0 { // freeze the top row
 				rows, cols = 1, 0
 			}
 			a.doc.Freeze(si, g.top+max(rows, 0), g.left+max(cols, 0))
@@ -1047,7 +1038,7 @@ func (a *App) command(id uint16) {
 		invalidate(g.Hwnd())
 		a.selectionChanged()
 	case cmdDate, cmdTime:
-		a.doc.Input(si, g.cur, a.nowText(id == cmdTime))
+		a.doc.Input(si, g.active(), a.nowText(id == cmdTime))
 		a.afterChange()
 	case cmdZoomIn:
 		g.setZoom(g.zoom + 0.1)
@@ -1125,11 +1116,11 @@ func (a *App) setNumFmt(format string) {
 
 // changeDecimals adds or removes a decimal in the number format.
 func (a *App) changeDecimals(more bool) {
-	st := a.doc.WB.CellStyle(a.sheet(), a.grid.cur)
+	st := a.doc.WB.CellStyle(a.sheet(), a.grid.active())
 	f := st.NumFmt
 	if f == "" {
 		// From General: the decimals the active number shows.
-		v := a.sheet().Value(a.grid.cur)
+		v := a.sheet().Value(a.grid.active())
 		n := 0
 		if v.Kind == sheet.Number {
 			s := sheet.FormatGeneral(v.Num)
@@ -1250,8 +1241,8 @@ func (a *App) fill(src, dst sheet.Range, ctrl bool) {
 func (a *App) sort(desc bool) {
 	g := a.grid
 	r := g.sel()
-	if r.Rows()*r.Cols() == 1 {
-		r = a.region(g.cur)
+	if g.oneCell() {
+		r = a.region(g.active())
 	}
 	if g.fullCols() || g.fullRows() {
 		rows, cols := a.sheet().Used()
@@ -1259,7 +1250,11 @@ func (a *App) sort(desc bool) {
 		r.To.Col = min(r.To.Col, max(cols-1, 0))
 	}
 	header := a.hasHeader(r)
-	a.doc.Sort(a.si, r, []edit.SortKey{{Col: g.cur.Col, Descending: desc}}, header)
+	col := g.active().Col
+	if g.fullCols() {
+		col = g.cur.Col
+	}
+	a.doc.Sort(a.si, r, []edit.SortKey{{Col: col, Descending: desc}}, header)
 	a.afterChange()
 }
 
@@ -1338,7 +1333,7 @@ func (a *App) autoSum(fn string) {
 	isNum := func(row, col int) bool {
 		return row >= 0 && col >= 0 && s.Value(sheet.Addr{Row: row, Col: col}).Kind == sheet.Number
 	}
-	if sel.Rows()*sel.Cols() > 1 {
+	if !g.oneCell() {
 		// A total under each column of the selection.
 		row := sel.To.Row + 1
 		if row >= sheet.MaxRows {
@@ -1351,7 +1346,7 @@ func (a *App) autoSum(fn string) {
 		a.afterChange()
 		return
 	}
-	cur := g.cur
+	cur := g.active()
 	var ref sheet.Range
 	switch {
 	case isNum(cur.Row-1, cur.Col):
@@ -1460,7 +1455,7 @@ func (a *App) menuBar(index int, at win.POINT) {
 	m, _ := win.CreatePopupMenu()
 	defer m.DestroyMenu() // destroys the submenus too
 	g := a.grid
-	st := a.doc.WB.CellStyle(a.sheet(), g.cur)
+	st := a.doc.WB.CellStyle(a.sheet(), g.active())
 	switch index {
 	case 0: // File
 		saveAs := subMenu(cmdSaveXLSX, "&Excel workbook (.xlsx)", cmdSaveCSV, "&CSV, comma separated (.csv)", cmdSaveTSV, "&Text, tab separated (.tsv)")
@@ -1761,7 +1756,7 @@ func (a *App) cellMenu(at win.POINT, where hitKind) {
 	default:
 		menuItems(m, cmdInsertRows, "&Insert rows", cmdInsertCols, "Insert co&lumns", cmdDeleteRows, "&Delete rows", cmdDeleteCols, "Delete colu&mns",
 			cmdClear, "Clear co&ntents", nil, cmdSortAsc, "Sort &A to Z", cmdSortDesc, "Sort &Z to A", nil,
-			a.numFmtMenu(a.doc.WB.CellStyle(a.sheet(), a.grid.cur).NumFmt), "&Number format", cmdMerge, "&Merge and center")
+			a.numFmtMenu(a.doc.WB.CellStyle(a.sheet(), a.grid.active()).NumFmt), "&Number format", cmdMerge, "&Merge and center")
 	}
 	enableItems(m, a.canPaste(), cmdPaste, cmdPasteValues)
 	a.choose(a.popup(m, at))

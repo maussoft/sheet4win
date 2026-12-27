@@ -179,6 +179,20 @@ func TestInputFormats(t *testing.T) {
 	expect(t, d, 0, map[string]string{"C1": "0.05"})
 }
 
+// TestInputRangeMerged leaves the hidden cells under a merge empty.
+func TestInputRangeMerged(t *testing.T) {
+	d := newDoc(t)
+	d.Merge(0, rng("B1:C2"))
+	if err := d.InputRange(0, rng("A1:C2"), "x"); err != nil {
+		t.Fatal(err)
+	}
+	for ref, want := range map[string]string{"A1": "x", "A2": "x", "B1": "x", "C1": "", "B2": "", "C2": ""} {
+		if got := d.Display(0, rng(ref).From).Text; got != want {
+			t.Errorf("%s = %q, want %q", ref, got, want)
+		}
+	}
+}
+
 func TestInputRange(t *testing.T) {
 	d := newDoc(t, "A1=1", "A2=2", "A3=3")
 	if err := d.InputRange(0, rng("B1:C3"), "=A1*2"); err != nil {

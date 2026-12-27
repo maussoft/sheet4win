@@ -129,6 +129,9 @@ func (a *App) canPaste() bool {
 // formats.
 func (a *App) paste(values bool) {
 	sel := a.grid.sel()
+	if a.grid.oneCell() {
+		sel.To = sel.From // merged cells are one cell, not a range to fill
+	}
 	var to sheet.Range
 	var ok bool
 	if cl := a.ownClip(); cl != nil {
