@@ -55,7 +55,7 @@ func Write(s *sheet.Sheet, opts WriteOptions) []byte {
 			if c > 0 {
 				b.WriteString(delim)
 			}
-			cell := s.Cell(sheet.Addr{Row: r, Col: c})
+			cell := s.Shown(sheet.Addr{Row: r, Col: c})
 			if cell == nil {
 				continue
 			}

@@ -2,9 +2,9 @@
 // format (.xlsx), transitional and strict. It maps them to the model of
 // package sheet: values, formulas with their cached results, styles,
 // column widths, row heights, hidden rows and columns, merged cells,
-// frozen panes and defined names. Charts, pictures, comments, conditional
-// formats, data validation, tables and pivot tables are not read and not
-// written.
+// frozen panes, defined names and tables. Charts, pictures, comments,
+// conditional formats, data validation, links and page setup are kept as they
+// are in the file (keep.go). Pivot tables and macros are not.
 package xlsx
 
 import (
@@ -17,6 +17,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/maussoft/sheet4win/internal/formula"
 	"github.com/maussoft/sheet4win/internal/sheet"
 )
 
@@ -88,6 +89,8 @@ type reader struct {
 	sst    []string
 	xfs    []int // model style of every cellXfs entry
 	colors colorCtx
+	types  map[string]string // content types, see contentType
+	kept   int               // bytes of the kept parts
 }
 
 // workbookPart finds the main part: by the package relationship, else by
@@ -163,6 +166,17 @@ func (r *reader) read() error {
 	// Broken styles lose the formatting, not the data.
 	styles, _ := r.p.xml(stylesPart)
 	r.xfs = readStyles(styles, r.wb, &r.colors)
+	r.readBookKeep(stylesPart, themePart)
+	for _, rl := range rels {
+		switch {
+		case relType(rl.typ, "vbaProject"):
+			r.lost("macros are lost")
+		case relType(rl.typ, "externalLink"):
+			r.lost("formulas that refer to other workbooks lose their links")
+		case relType(rl.typ, "chartsheet"):
+			r.lost("chart sheets are lost")
+		}
+	}
 	if err := r.readSharedStrings(sstPart); err != nil {
 		return err
 	}
@@ -184,10 +198,18 @@ func (r *reader) read() error {
 			continue // chart sheets, dialog and macro sheets
 		}
 		s := sheet.NewSheet(name)
+		switch sh.attr("state") {
+		case "hidden":
+			s.State = sheet.Hidden
+		case "veryHidden":
+			s.State = sheet.VeryHidden
+		}
 		if ok {
 			if err := r.readSheet(rl.target, s); err != nil {
 				return fmt.Errorf("sheet %q: %w", name, err)
 			}
+			r.readTables(rl.target, s)
+			r.readKeep(rl.target, s)
 		}
 		r.wb.Sheets = append(r.wb.Sheets, s)
 		sheetNames = append(sheetNames, name)
@@ -217,7 +239,7 @@ func (r *reader) read() error {
 func cleanFormula(f string) string {
 	f = strings.TrimSpace(f)
 	f = strings.TrimPrefix(f, "=")
-	return stripPrefixes(f)
+	return formula.Operators(formula.StripParams(stripPrefixes(f)))
 }
 
 // readSharedStrings streams the shared string table; rich text runs are
@@ -304,6 +326,8 @@ type cellState struct {
 	v, f, is       strings.Builder
 	hasF, hasV     bool
 	fType, fSI     string
+	fRef           string // of an array formula
+	dynamic        bool   // it spills
 	inV, inF, inIs bool
 	inT            bool
 	rph            int
@@ -347,7 +371,7 @@ func (r *reader) readSheet(part string, s *sheet.Sheet) error {
 					c.inV, c.hasV = true, true
 				case "f":
 					c.inF, c.hasF = true, true
-					c.fType, c.fSI = attr(t, "t"), attr(t, "si")
+					c.fType, c.fSI, c.fRef = attr(t, "t"), attr(t, "si"), attr(t, "ref")
 				case "is":
 					c.inIs = true
 				case "t":
@@ -424,6 +448,8 @@ func (r *reader) readSheet(part string, s *sheet.Sheet) error {
 				if i, ok := atoi(attr(t, "s")); ok && i >= 0 && i < len(r.xfs) {
 					c.style = r.xfs[i]
 				}
+				cm := attr(t, "cm")
+				c.dynamic = cm != "" && cm != "0"
 			case "mergeCell":
 				if rg, ok := sheet.ParseRange(attr(t, "ref")); ok && rg.From != rg.To {
 					s.Merges = append(s.Merges, rg)
@@ -478,6 +504,7 @@ func (r *reader) readSheet(part string, s *sheet.Sheet) error {
 			}
 		}
 	}
+	defer readSpills(s)
 	// Shared formulas whose master came after them.
 	for _, w := range waiting {
 		m, ok := shared[w.si]
@@ -576,8 +603,8 @@ func (r *reader) finishCell(c *cellState, s *sheet.Sheet, shared map[string]shar
 		}
 	}
 	waitSI, ok := "", true
-	if cell.Value.Kind == sheet.Number && r.wb.Style(c.style).NumFmt == boolFormat {
-		cell.Value = sheet.Boolean(cell.Value.Num != 0)
+	if v := cell.Value; v.Kind == sheet.Number && (v.Num == 0 || v.Num == 1) && r.wb.Style(c.style).NumFmt == boolFormat {
+		cell.Value = sheet.Boolean(v.Num == 1)
 	}
 	if c.hasF {
 		text := cleanFormula(c.f.String())
@@ -593,20 +620,76 @@ func (r *reader) finishCell(c *cellState, s *sheet.Sheet, shared map[string]shar
 			}
 		case "dataTable":
 			// What-if tables: only the values are kept.
+		case "array":
+			cell.Formula = text
+			if rg, ok := sheet.ParseRange(c.fRef); ok && text != "" && rg.From == c.addr {
+				cell.Array, cell.Rows, cell.Cols = sheet.Fixed, rg.Rows(), rg.Cols()
+				if c.dynamic {
+					cell.Array = sheet.Dynamic // readSpills clears the size
+				}
+			}
 		default:
 			cell.Formula = text
 		}
 		if constantFormula(cell.Formula, cell.Value) {
-			cell.Formula = ""
+			cell.Formula, cell.Array, cell.Rows, cell.Cols = "", sheet.OneValue, 0, 0
 		}
 	}
 	s.Set(c.addr, cell)
 	return waitSI, ok
 }
 
+// readSpills makes the stored values of array formulas part of the formula's
+// result: the other cells they fill have no content of their own.
+func readSpills(s *sheet.Sheet) {
+	var areas []sheet.Range
+	cells := 0
+	for _, a := range s.Addrs() {
+		c := s.Cell(a)
+		if c == nil || c.Array == sheet.OneValue {
+			continue
+		}
+		p := &sheet.Spill{Rows: c.Rows, Cols: c.Cols}
+		if c.Array == sheet.Dynamic {
+			c.Rows, c.Cols = 0, 0
+		}
+		area := p.Area(a)
+		if area.From == area.To {
+			continue
+		}
+		if cells += p.Rows * p.Cols; cells > 1<<22 {
+			c.Array, c.Rows, c.Cols = sheet.Dynamic, 0, 0
+			continue
+		}
+		free := true
+		for _, o := range areas {
+			free = free && !area.Overlaps(o)
+		}
+		if !free {
+			continue
+		}
+		p.V = make([]sheet.Value, p.Rows*p.Cols)
+		p.V[0] = c.Value
+		for row := area.From.Row; row <= area.To.Row; row++ {
+			for col := area.From.Col; col <= area.To.Col; col++ {
+				b := sheet.Addr{Row: row, Col: col}
+				o := s.Cell(b)
+				if b == a || o == nil || o.Formula != "" {
+					continue
+				}
+				p.V[(row-a.Row)*p.Cols+col-a.Col] = o.Value
+				s.Set(b, &sheet.Cell{Style: o.Style})
+			}
+		}
+		c.Spill = p
+		areas = append(areas, area)
+	}
+	s.SetSpills(areas)
+}
+
 // boolFormat is the number format of booleans of LibreOffice, which saves
 // TRUE and FALSE results of formulas as 1 and 0 with this format. Read
-// makes them booleans again.
+// makes them booleans again; other numbers with this format stay numbers.
 const boolFormat = `"TRUE";"TRUE";"FALSE"`
 
 // constantFormula tells whether a formula is only its own value:

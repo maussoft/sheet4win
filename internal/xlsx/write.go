@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -13,6 +14,7 @@ import (
 	"unicode/utf16"
 	"unicode/utf8"
 
+	"github.com/maussoft/sheet4win/internal/formula"
 	"github.com/maussoft/sheet4win/internal/sheet"
 )
 
@@ -62,21 +64,48 @@ func Write(wb *sheet.Workbook) ([]byte, error) {
 	}
 	n := len(wb.Sheets)
 	sheetsXML := make([]string, n)
+	active := w.active()
+	var tables []struct{ name, content string }
 	for i, s := range wb.Sheets {
-		sheetsXML[i] = w.sheetXML(s, i == 0)
+		sheetsXML[i] = w.sheetXML(s, i == active)
+		if len(s.Tables) == 0 && len(s.Keep.Links) == 0 {
+			continue
+		}
+		links := slices.Clone(s.Keep.Links)
+		for j, t := range s.Tables {
+			w.tables++
+			links = append(links, sheet.Link{ID: tableID(s, j), Type: nsRel + "/table", Target: fmt.Sprintf("xl/tables/table%d.xml", w.tables)})
+			tables = append(tables, struct{ name, content string }{fmt.Sprintf("xl/tables/table%d.xml", w.tables), w.tableXML(s, t, w.tables)})
+		}
+		tables = append(tables, struct{ name, content string }{fmt.Sprintf("xl/worksheets/_rels/sheet%d.xml.rels", i+1), linksXML(links)})
 	}
+	kept := keptParts(wb)
 	parts := []struct{ name, content string }{
-		{"[Content_Types].xml", contentTypes(n)},
+		{"[Content_Types].xml", strings.Replace(contentTypes(n, w.tables, w.dynamic), `<Override `, keptTypes(wb, kept)+`<Override `, 1)},
 		{"_rels/.rels", rootRels},
 		{"docProps/app.xml", appXML},
 		{"docProps/core.xml", coreXML},
 		{"xl/workbook.xml", w.workbookXML(names)},
-		{"xl/_rels/workbook.xml.rels", workbookRels(n)},
+		{"xl/_rels/workbook.xml.rels", workbookRels(n, w.dynamic, wb.Keep.Theme != nil)},
 		{"xl/styles.xml", w.stylesXML()},
 		{"xl/sharedStrings.xml", w.sharedStringsXML()},
 	}
 	for i := range wb.Sheets {
 		parts = append(parts, struct{ name, content string }{fmt.Sprintf("xl/worksheets/sheet%d.xml", i+1), sheetsXML[i]})
+	}
+	parts = append(parts, tables...)
+	if w.dynamic {
+		parts = append(parts, struct{ name, content string }{"xl/metadata.xml", metadataXML})
+	}
+	if wb.Keep.Theme != nil {
+		parts = append(parts, struct{ name, content string }{"xl/theme/theme1.xml", string(wb.Keep.Theme)})
+	}
+	for _, name := range kept {
+		p := wb.Keep.Parts[name]
+		parts = append(parts, struct{ name, content string }{name, string(p.Data)})
+		if len(p.Links) > 0 {
+			parts = append(parts, struct{ name, content string }{relsName(name), linksXML(p.Links)})
+		}
 	}
 	for _, p := range parts {
 		if err := add(p.name, p.content); err != nil {
@@ -89,12 +118,28 @@ func Write(wb *sheet.Workbook) ([]byte, error) {
 	return buf.Bytes(), nil
 }
 
+// active is the first sheet that is not hidden.
+func (w *writer) active() int {
+	return max(slices.IndexFunc(w.wb.Sheets, func(s *sheet.Sheet) bool { return s.State == sheet.Visible }), 0)
+}
+
+// tableID is the relationship of table j of a sheet; the kept links have
+// names such as rId1.
+func tableID(s *sheet.Sheet, j int) string {
+	if len(s.Keep.Links) > 0 {
+		return fmt.Sprintf("table%d", j+1)
+	}
+	return fmt.Sprintf("rId%d", j+1)
+}
+
 type writer struct {
 	wb       *sheet.Workbook
 	sst      []string
 	sstIndex map[string]int
 	sstCount int
 	recalc   bool // a formula has no cached value
+	tables   int  // number of tables written
+	dynamic  bool // there are formulas that spill
 }
 
 const rootRels = xmlHeader + `<Relationships xmlns="` + nsPkgRel + `">` +
@@ -110,7 +155,7 @@ const coreXML = xmlHeader + `<cp:coreProperties xmlns:cp="http://schemas.openxml
 	`xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:dcterms="http://purl.org/dc/terms/" ` +
 	`xmlns:dcmitype="http://purl.org/dc/dcmitype/" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"></cp:coreProperties>`
 
-func contentTypes(sheets int) string {
+func contentTypes(sheets, tables int, dynamic bool) string {
 	var b strings.Builder
 	b.WriteString(xmlHeader)
 	b.WriteString(`<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">`)
@@ -120,15 +165,28 @@ func contentTypes(sheets int) string {
 	for i := 1; i <= sheets; i++ {
 		fmt.Fprintf(&b, `<Override PartName="/xl/worksheets/sheet%d.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>`, i)
 	}
+	for i := 1; i <= tables; i++ {
+		fmt.Fprintf(&b, `<Override PartName="/xl/tables/table%d.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.table+xml"/>`, i)
+	}
 	b.WriteString(`<Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/>`)
 	b.WriteString(`<Override PartName="/xl/sharedStrings.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sharedStrings+xml"/>`)
+	if dynamic {
+		b.WriteString(`<Override PartName="/xl/metadata.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheetMetadata+xml"/>`)
+	}
 	b.WriteString(`<Override PartName="/docProps/core.xml" ContentType="application/vnd.openxmlformats-package.core-properties+xml"/>`)
 	b.WriteString(`<Override PartName="/docProps/app.xml" ContentType="application/vnd.openxmlformats-officedocument.extended-properties+xml"/>`)
 	b.WriteString(`</Types>`)
 	return b.String()
 }
 
-func workbookRels(sheets int) string {
+// metadataXML marks the cells with cm="1" as formulas that spill; without it
+// Excel shows them as array formulas of the old kind.
+const metadataXML = xmlHeader + `<metadata xmlns="` + nsMain + `" xmlns:xda="http://schemas.microsoft.com/office/spreadsheetml/2017/dynamicarray">` +
+	`<metadataTypes count="1"><metadataType name="XLDAPR" minSupportedVersion="120000" copy="1" pasteAll="1" pasteValues="1" merge="1" splitFirst="1" rowColShift="1" clearFormats="1" clearComments="1" assign="1" coerce="1" cellMeta="1"/></metadataTypes>` +
+	`<futureMetadata name="XLDAPR" count="1"><bk><extLst><ext uri="{bdbb8cdc-fa1e-496e-a857-3c3f30c029c3}"><xda:dynamicArrayProperties fDynamic="1" fCollapsed="0"/></ext></extLst></bk></futureMetadata>` +
+	`<cellMetadata count="1"><bk><rc t="1" v="0"/></bk></cellMetadata></metadata>`
+
+func workbookRels(sheets int, dynamic, theme bool) string {
 	var b strings.Builder
 	b.WriteString(xmlHeader)
 	b.WriteString(`<Relationships xmlns="` + nsPkgRel + `">`)
@@ -137,6 +195,12 @@ func workbookRels(sheets int) string {
 	}
 	fmt.Fprintf(&b, `<Relationship Id="rId%d" Type="%s/styles" Target="styles.xml"/>`, sheets+1, nsRel)
 	fmt.Fprintf(&b, `<Relationship Id="rId%d" Type="%s/sharedStrings" Target="sharedStrings.xml"/>`, sheets+2, nsRel)
+	if dynamic {
+		fmt.Fprintf(&b, `<Relationship Id="rId%d" Type="%s/sheetMetadata" Target="metadata.xml"/>`, sheets+3, nsRel)
+	}
+	if theme {
+		fmt.Fprintf(&b, `<Relationship Id="rId%d" Type="%s/theme" Target="theme/theme1.xml"/>`, sheets+4, nsRel)
+	}
 	b.WriteString(`</Relationships>`)
 	return b.String()
 }
@@ -195,9 +259,13 @@ func (w *writer) workbookXML(names []string) string {
 	} else {
 		b.WriteString(`<workbookPr/>`)
 	}
-	b.WriteString(`<bookViews><workbookView activeTab="0"/></bookViews><sheets>`)
+	fmt.Fprintf(&b, `<bookViews><workbookView activeTab="%d"/></bookViews><sheets>`, w.active())
 	for i, name := range names {
-		fmt.Fprintf(&b, `<sheet name="%s" sheetId="%d" r:id="rId%d"/>`, escAttr(name), i+1, i+1)
+		state := ""
+		if st := w.wb.Sheets[i].State; st != sheet.Visible && i != w.active() {
+			state = map[bool]string{false: ` state="hidden"`, true: ` state="veryHidden"`}[st == sheet.VeryHidden]
+		}
+		fmt.Fprintf(&b, `<sheet name="%s" sheetId="%d"%s r:id="rId%d"/>`, escAttr(name), i+1, state, i+1)
 	}
 	b.WriteString(`</sheets>`)
 	keys := make([]string, 0, len(w.wb.Names))
@@ -215,7 +283,7 @@ func (w *writer) workbookXML(names []string) string {
 			}
 			name = k[i+1:]
 		}
-		value := formulaText(w.wb.Names[k])
+		value := w.formula(w.wb.Names[k])
 		// Excel repairs names without a value and built-in names (such
 		// as _xlnm.Print_Area) that belong to no sheet.
 		if !validName(name) || value == "" || local < 0 && strings.HasPrefix(strings.ToLower(name), "_xlnm.") {
@@ -260,9 +328,16 @@ func validName(name string) bool {
 	return true
 }
 
+// formula is formulaText for a formula that is not in a cell.
+func (w *writer) formula(f string) string {
+	f, _ = formulaText(f, false, w.wb.Names)
+	return f
+}
+
 // formulaText prepares a formula for a file: without "=", with the
-// _xlfn. prefixes, without characters XML cannot hold.
-func formulaText(f string) string {
+// _xlfn. prefixes, without characters XML cannot hold. It also tells
+// whether the formula of a Dynamic cell must be saved as an array formula.
+func formulaText(f string, dynamic bool, names map[string]string) (string, bool) {
 	f = strings.TrimPrefix(strings.TrimSpace(f), "=")
 	f = strings.Map(func(r rune) rune {
 		if !validXMLChar(r) {
@@ -270,7 +345,8 @@ func formulaText(f string) string {
 		}
 		return r
 	}, f)
-	return addPrefixes(f)
+	f, array := formula.ForFile(f, dynamic, names)
+	return addPrefixes(formula.AddParams(f, names)), array
 }
 
 // validXMLChar tells whether XML 1.0 allows a character.
@@ -441,7 +517,8 @@ func errorCode(s string) string {
 func (w *writer) sheetXML(s *sheet.Sheet, selected bool) string {
 	var b strings.Builder
 	b.WriteString(xmlHeader)
-	b.WriteString(`<worksheet xmlns="` + nsMain + `" xmlns:r="` + nsRel + `">`)
+	b.WriteString(`<worksheet xmlns="` + nsMain + `" xmlns:r="` + nsRel + `"` + s.Keep.Namespaces + `>`)
+	w.keep(&b, s, keptBefore)
 
 	rows, cols := s.Extent()
 	rows, cols = min(rows, sheet.MaxRows), min(cols, sheet.MaxCols)
@@ -451,7 +528,7 @@ func (w *writer) sheetXML(s *sheet.Sheet, selected bool) string {
 		b.WriteString(`<dimension ref="` + sheet.Range{To: sheet.Addr{Row: rows - 1, Col: cols - 1}}.String() + `"/>`)
 	}
 
-	b.WriteString(`<sheetViews><sheetView`)
+	b.WriteString(`<sheetViews><sheetView` + s.Keep.View)
 	if selected {
 		b.WriteString(` tabSelected="1"`)
 	}
@@ -483,7 +560,11 @@ func (w *writer) sheetXML(s *sheet.Sheet, selected bool) string {
 	w.writeCols(&b, s)
 	w.writeRows(&b, s)
 
-	merges := validMerges(s.Merges)
+	w.keep(&b, s, keptAfter1)
+	merges := slices.DeleteFunc(validMerges(s.Merges), func(m sheet.Range) bool {
+		// Merged cells in a table: Excel repairs the file.
+		return slices.ContainsFunc(s.Tables, func(t *sheet.Table) bool { return m.Overlaps(t.Ref) })
+	})
 	if len(merges) > 0 {
 		fmt.Fprintf(&b, `<mergeCells count="%d">`, len(merges))
 		for _, m := range merges {
@@ -491,7 +572,19 @@ func (w *writer) sheetXML(s *sheet.Sheet, selected bool) string {
 		}
 		b.WriteString(`</mergeCells>`)
 	}
-	b.WriteString(`<pageMargins left="0.7" right="0.7" top="0.75" bottom="0.75" header="0.3" footer="0.3"/>`)
+	w.keep(&b, s, keptAfter2[:slices.Index(keptAfter2, "pageMargins")])
+	if !hasKept(s, "pageMargins") {
+		b.WriteString(defaultMargins)
+	}
+	w.keep(&b, s, keptAfter2[slices.Index(keptAfter2, "pageMargins"):])
+	if n := len(s.Tables); n > 0 {
+		fmt.Fprintf(&b, `<tableParts count="%d">`, n)
+		for i := range s.Tables {
+			fmt.Fprintf(&b, `<tablePart r:id="%s"/>`, tableID(s, i))
+		}
+		b.WriteString(`</tableParts>`)
+	}
+	w.keep(&b, s, []string{"extLst"})
 	b.WriteString(`</worksheet>`)
 	return b.String()
 }
@@ -556,7 +649,7 @@ func (w *writer) writeCols(b *strings.Builder, s *sheet.Sheet) {
 }
 
 func (w *writer) writeRows(b *strings.Builder, s *sheet.Sheet) {
-	addrs := s.Addrs()
+	addrs := s.ShownAddrs()
 	rowSet := map[int]bool{}
 	for r := range s.RowHeights {
 		rowSet[r] = true
@@ -600,19 +693,19 @@ func (w *writer) writeRows(b *strings.Builder, s *sheet.Sheet) {
 			if a.Col < 0 || a.Col >= sheet.MaxCols {
 				continue
 			}
-			c := s.Cell(a)
+			c := s.Shown(a)
 			style := c.Style
 			if style < 0 || style >= nStyles {
 				style = 0
 			}
-			w.writeCell(b, a, c, style)
+			w.writeCell(b, a, c, style, s.IsSpilled(a))
 		}
 		b.WriteString(`</row>`)
 	}
 	b.WriteString(`</sheetData>`)
 }
 
-func (w *writer) writeCell(b *strings.Builder, a sheet.Addr, c *sheet.Cell, style int) {
+func (w *writer) writeCell(b *strings.Builder, a sheet.Addr, c *sheet.Cell, style int, spilled bool) {
 	b.WriteString(`<c r="` + a.String() + `"`)
 	if style != 0 {
 		fmt.Fprintf(b, ` s="%d"`, style)
@@ -621,13 +714,21 @@ func (w *writer) writeCell(b *strings.Builder, a sheet.Addr, c *sheet.Cell, styl
 	if v.Kind == sheet.Number && (math.IsNaN(v.Num) || math.IsInf(v.Num, 0)) {
 		v = sheet.Err(sheet.ErrNum)
 	}
-	formula := formulaText(c.Formula)
+	formula, array := formulaText(c.Formula, c.Array == sheet.Dynamic, w.wb.Names)
+	array = array || c.Array == sheet.Fixed || c.Spill != nil
+	if v.Kind == sheet.Error && v.Str == sheet.ErrSpill {
+		w.recalc = true // Excel stores this error in a way of its own
+	}
+	if array && c.Array == sheet.Dynamic {
+		b.WriteString(` cm="1"`)
+		w.dynamic = true
+	}
 	var t, val string
 	switch v.Kind {
 	case sheet.Number:
 		val = formatNumber(v.Num)
 	case sheet.Text:
-		if formula != "" {
+		if formula != "" || spilled {
 			t, val = "str", escText(escapeX(v.Str))
 		} else {
 			t, val = "s", strconv.Itoa(w.sharedString(v.Str))
@@ -649,7 +750,17 @@ func (w *writer) writeCell(b *strings.Builder, a sheet.Addr, c *sheet.Cell, styl
 	}
 	b.WriteString(`>`)
 	if formula != "" {
-		b.WriteString(`<f>` + escText(formula) + `</f>`)
+		if array {
+			area := sheet.Range{From: a, To: a}
+			if c.Array == sheet.Fixed {
+				area.To.Row, area.To.Col = min(a.Row+max(c.Rows, 1), sheet.MaxRows)-1, min(a.Col+max(c.Cols, 1), sheet.MaxCols)-1
+			} else if c.Spill != nil {
+				area = c.Spill.Area(a)
+			}
+			b.WriteString(`<f t="array" ref="` + area.String() + `">` + escText(formula) + `</f>`)
+		} else {
+			b.WriteString(`<f>` + escText(formula) + `</f>`)
+		}
 		if v.Kind == sheet.Empty {
 			w.recalc = true
 		}

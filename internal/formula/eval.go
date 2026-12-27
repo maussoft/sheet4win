@@ -50,6 +50,7 @@ const (
 	vScalar vkind = iota
 	vArray
 	vRef
+	vLambda
 )
 
 // val is the result of evaluating part of a formula: a value, an array or
@@ -59,6 +60,7 @@ type val struct {
 	v    sheet.Value
 	arr  *array
 	ref  refVal
+	fn   *lambda
 }
 
 func scalar(v sheet.Value) val { return val{v: v} }
@@ -90,6 +92,7 @@ type Engine struct {
 
 	parsed   map[string]Node
 	parseErr map[string]error
+	oneValue map[string]Node // see implicit
 	state    map[cellKey]uint8
 	// Circular lists the cells found in a circular reference in the last
 	// recalculation.
@@ -98,9 +101,16 @@ type Engine struct {
 	sheetIx  map[*sheet.Sheet]int
 	blocked  *cellKey // the cell where evaluation got too deep
 
+	// While the array formulas are computed, see arrays: their results, the
+	// ones without room to spill, and those that keep a stored value.
+	result map[cellKey]*sheet.Spill
+	stuck  map[cellKey]bool
+	kept   map[cellKey]bool
+
 	// KeepStored keeps the value a cell has when its formula gives #NAME?
-	// (a function this engine does not know) and the value is something
-	// else: the result Excel stored in the file.
+	// because of a function or name in it that this engine does not know,
+	// and the value is something else: the result Excel stored in the file.
+	// A #NAME? that comes from another cell is shown as such.
 	KeepStored bool
 }
 
@@ -128,7 +138,7 @@ const maxDepth = 400
 // NewEngine makes an engine for a workbook.
 func NewEngine(wb *sheet.Workbook) *Engine {
 	return &Engine{WB: wb, Now: time.Now, Rand: rand.Float64,
-		parsed: map[string]Node{}, parseErr: map[string]error{}, state: map[cellKey]uint8{}}
+		parsed: map[string]Node{}, oneValue: map[string]Node{}, parseErr: map[string]error{}, state: map[cellKey]uint8{}}
 }
 
 // Recalc computes every formula of the workbook and stores the results in
@@ -147,6 +157,9 @@ func (e *Engine) Recalc() {
 	for i, s := range e.WB.Sheets {
 		e.sheetIx[s] = i
 	}
+	e.oneValue = map[string]Node{} // the names may have changed
+	e.result = map[cellKey]*sheet.Spill{}
+	e.arrays()
 	for _, s := range e.WB.Sheets {
 		for _, a := range s.Addrs() {
 			if c := s.Cell(a); c != nil && c.Formula != "" {
@@ -198,18 +211,32 @@ func (e *Engine) cell(s *sheet.Sheet, a sheet.Addr, c *sheet.Cell) sheet.Value {
 	}
 	e.state[k] = stBusy
 	e.depth++
-	v := e.evalCell(s, a, c.Formula)
+	v, spill, unknown := e.evalCell(s, a, c)
 	e.depth--
 	if e.blocked != nil {
 		// Incomplete: a deeper cell is computed first, then this again.
 		e.state[k] = stDirty
 		return v
 	}
-	if e.KeepStored && v.Kind == sheet.Error && v.Str == sheet.ErrName &&
+	if e.KeepStored && unknown && v.Kind == sheet.Error && v.Str == sheet.ErrName &&
 		c.Value.Kind != sheet.Empty && !(c.Value.Kind == sheet.Error && c.Value.Str == sheet.ErrName) {
-		v = c.Value
+		v, spill = c.Value, c.Spill
+		if spill != nil && e.kept != nil {
+			e.kept[k] = true
+		}
 	}
-	c.Value = v
+	if c.Array != sheet.OneValue {
+		if e.result != nil {
+			e.result[k] = spill
+		}
+		if spill != nil && e.stuck[k] {
+			v, spill = sheet.Err(sheet.ErrSpill), nil
+		}
+		if spill.Equal(c.Spill) {
+			spill = c.Spill
+		}
+	}
+	c.Value, c.Spill = v, spill
 	e.state[k] = stDone
 	return v
 }
@@ -230,26 +257,64 @@ func (e *Engine) parse(src string) (Node, error) {
 	return n, nil
 }
 
-// evalCell evaluates a formula as the content of the cell at a.
-func (e *Engine) evalCell(s *sheet.Sheet, a sheet.Addr, src string) (result sheet.Value) {
+// spills tells whether the result of a formula is that of a function newer
+// than implicit intersection: the cell shows the first value of a range.
+func spills(n Node) bool {
+	switch n := n.(type) {
+	case *applyNode:
+		return true
+	case *callNode:
+		return futureFuncs[n.name] != "" && n.name != "SINGLE" && n.name != "SWITCH" && n.name != "IFS"
+	}
+	return false
+}
+
+// evalCell evaluates the formula of the cell c at a: its value, all values
+// when it is an array formula with more than one, and whether it uses a
+// function or name that is not known.
+func (e *Engine) evalCell(s *sheet.Sheet, a sheet.Addr, cell *sheet.Cell) (result sheet.Value, spill *sheet.Spill, unknown bool) {
 	// A bug in a function must not take the application down.
 	defer func() {
 		if r := recover(); r != nil {
-			result = sheet.Err(sheet.ErrValue)
+			result, spill, unknown = sheet.Err(sheet.ErrValue), nil, false
 		}
 	}()
-	n, err := e.parse(src)
+	n, err := e.parse(cell.Formula)
 	if err != nil {
-		return sheet.Err(sheet.ErrName)
+		return sheet.Err(sheet.ErrName), nil, true
 	}
-	c := &ctx{e: e, sh: s, at: a}
-	return c.final(c.eval(n))
+	c := &ctx{e: e, sh: s, at: a, arr: cell.Array != sheet.OneValue || spills(n)}
+	if cell.Array != sheet.OneValue {
+		if cell.Array == sheet.Fixed {
+			c.fixed = cell
+		}
+		result, spill = c.spill(cell, c.eval(n))
+		return result, spill, c.unknown
+	}
+	one := e.oneValue[cell.Formula]
+	if one == nil {
+		one = implicit(n, e.WB.Names, func(int) {})
+		e.oneValue[cell.Formula] = one
+	}
+	v := c.eval(one)
+	if v.kind == vRef && spills(n) {
+		v.ref.r.To = v.ref.r.From
+	}
+	return c.final(v), nil, c.unknown
 }
 
 // Eval evaluates a formula (without "=") as if it were in cell a of sheet
 // index si, without storing anything. Formula cells it refers to are
 // computed if needed.
+//
+// Of an array it is the first value; a range alone gives the value in the
+// row or column of a.
 func (e *Engine) Eval(si int, a sheet.Addr, src string) sheet.Value {
+	return e.EvalAs(si, a, src, sheet.OneValue)
+}
+
+// EvalAs is Eval for a kind of formula.
+func (e *Engine) EvalAs(si int, a sheet.Addr, src string, kind sheet.ArrayKind) sheet.Value {
 	if e.sheetIx == nil {
 		e.sheetIx = map[*sheet.Sheet]int{}
 		for i, s := range e.WB.Sheets {
@@ -261,7 +326,7 @@ func (e *Engine) Eval(si int, a sheet.Addr, src string) sheet.Value {
 	}
 	for {
 		e.blocked = nil
-		v := e.evalCell(e.WB.Sheets[si], a, src)
+		v, _, _ := e.evalCell(e.WB.Sheets[si], a, &sheet.Cell{Formula: src, Array: kind})
 		b := e.blocked
 		if b == nil {
 			return v
@@ -275,6 +340,19 @@ type ctx struct {
 	e  *Engine
 	sh *sheet.Sheet
 	at sheet.Addr
+	// unknown is set when a function or name is not known.
+	unknown bool
+	fixed   *sheet.Cell // the cell, for an array formula of fixed size
+	arr     bool        // an array formula: a range is an array where one value is needed
+	vars    *scope      // the names of LET and LAMBDA
+	calls   int         // nesting of LAMBDA calls
+	applied int         // LAMBDA calls made
+}
+
+// noName is #NAME? for something in the formula itself.
+func (c *ctx) noName() val {
+	c.unknown = true
+	return errv(sheet.ErrName)
 }
 
 // final turns the result of a formula into the value of its cell: a
@@ -282,13 +360,13 @@ type ctx struct {
 // left value.
 func (c *ctx) final(v val) sheet.Value {
 	switch v.kind {
-	case vRef:
-		return c.intersect(v).v
+	case vRef, vLambda:
+		v = c.intersect(v)
 	case vArray:
 		if len(v.arr.v) == 0 {
 			return sheet.Err(sheet.ErrCalc)
 		}
-		return v.arr.v[0]
+		v = scalar(v.arr.v[0])
 	}
 	if v.v.Kind == sheet.Empty {
 		return sheet.Num(0) // =A1 with A1 empty shows 0
@@ -299,13 +377,21 @@ func (c *ctx) final(v val) sheet.Value {
 // value reads a cell, computing its formula first if needed.
 func (c *ctx) value(s *sheet.Sheet, a sheet.Addr) sheet.Value {
 	cell := s.Cell(a)
-	if cell == nil {
-		return sheet.Value{}
-	}
-	if cell.Formula != "" {
+	if cell != nil && cell.Formula != "" {
 		return c.e.cell(s, a, cell)
 	}
-	return cell.Value
+	if cell != nil && cell.Value.Kind != sheet.Empty {
+		return cell.Value
+	}
+	if r, ok := s.SpillAt(a); ok {
+		if from := s.Cell(r.From); from != nil && from.Formula != "" {
+			if v := c.e.cell(s, r.From, from); c.e.state[cellKey{s, r.From}] == stBusy {
+				return v // circular
+			}
+			return s.Value(a)
+		}
+	}
+	return sheet.Value{}
 }
 
 // intersect reduces a reference to one value: a single cell is its value;
@@ -315,6 +401,8 @@ func (c *ctx) intersect(v val) val {
 	switch v.kind {
 	case vScalar:
 		return v
+	case vLambda:
+		return scalar(v.v)
 	case vArray:
 		if len(v.arr.v) == 0 {
 			return errv(sheet.ErrValue)
@@ -375,7 +463,7 @@ func (c *ctx) toArray(v val) *array {
 // visited when the range is large, in row order.
 func (c *ctx) each(v val, f func(sheet.Value) bool) {
 	switch v.kind {
-	case vScalar:
+	case vScalar, vLambda:
 		f(v.v)
 	case vArray:
 		for _, x := range v.arr.v {
@@ -387,7 +475,7 @@ func (c *ctx) each(v val, f func(sheet.Value) bool) {
 		r := v.ref.r
 		s := v.ref.sh
 		if r.Rows()*r.Cols() > 4*s.Len()+64 {
-			for _, a := range s.Addrs() {
+			for _, a := range s.ShownAddrs() {
 				if r.Contains(a) && !f(c.value(s, a)) {
 					return
 				}
@@ -442,6 +530,8 @@ func (c *ctx) eval(n Node) val {
 		return refv(a.ref.sh, r)
 	case *nameNode:
 		return c.name(n.name)
+	case *tableNode:
+		return c.table(n.ref)
 	case *arrayNode:
 		a := newArray(len(n.rows), len(n.rows[0]))
 		for i, row := range n.rows {
@@ -452,17 +542,80 @@ func (c *ctx) eval(n Node) val {
 		return arrVal(a)
 	case *unaryNode:
 		return c.unary(n)
+	case *commonNode:
+		a, b := c.eval(n.a), c.eval(n.b)
+		if a.isErr() {
+			return a
+		}
+		if b.isErr() {
+			return b
+		}
+		if a.kind != vRef || b.kind != vRef {
+			return errv(sheet.ErrValue)
+		}
+		x, y := a.ref.r, b.ref.r
+		if a.ref.sh != b.ref.sh || !x.Overlaps(y) {
+			return errv(sheet.ErrNull)
+		}
+		return refv(a.ref.sh, sheet.Range{
+			From: sheet.Addr{Row: max(x.From.Row, y.From.Row), Col: max(x.From.Col, y.From.Col)},
+			To:   sheet.Addr{Row: min(x.To.Row, y.To.Row), Col: min(x.To.Col, y.To.Col)},
+		})
+	case *unionNode:
+		var refs []val
+		for _, p := range n.parts {
+			v := c.eval(p)
+			if v.isErr() {
+				return v
+			}
+			if v.kind != vRef {
+				return errv(sheet.ErrValue)
+			}
+			refs = append(refs, v)
+		}
+		return c.together(refs)
 	case *binNode:
 		return c.binary(n)
 	case *callNode:
 		return c.call(n)
+	case *applyNode:
+		v := c.eval(n.f)
+		if v.kind == vLambda {
+			return c.applyNodes(v.fn, n.args)
+		}
+		if v.isErr() {
+			return v
+		}
+		return errv(sheet.ErrValue)
 	}
 	return errv(sheet.ErrValue)
+}
+
+// together is the values of several references, below each other.
+func (c *ctx) together(refs []val) val {
+	a := newArray(0, 1)
+	for _, v := range refs {
+		a.v = append(a.v, c.toArray(v).v...)
+	}
+	a.rows = len(a.v)
+	return arrVal(a)
 }
 
 func (c *ctx) ref(r *RefToken) val {
 	if r.Invalid {
 		return errv(sheet.ErrRef)
+	}
+	if r.Last != "" {
+		// The same cells of all sheets from one to another.
+		first, last := c.e.WB.SheetIndex(r.Sheet), c.e.WB.SheetIndex(r.Last)
+		if first < 0 || last < 0 {
+			return errv(sheet.ErrRef)
+		}
+		var refs []val
+		for i := min(first, last); i <= max(first, last); i++ {
+			refs = append(refs, refv(c.e.WB.Sheets[i], refRange(r)))
+		}
+		return c.together(refs)
 	}
 	s := c.sh
 	if r.Sheet != "" {
@@ -474,24 +627,30 @@ func (c *ctx) ref(r *RefToken) val {
 	return refv(s, refRange(r))
 }
 
-// name evaluates a defined name.
+// name evaluates a defined name, or the name of a table: its data.
 func (c *ctx) name(name string) val {
+	if s := c.vars.find(name); s != nil {
+		return s.v
+	}
 	for k, def := range c.e.WB.Names {
 		if strings.EqualFold(k, name) {
 			n, err := c.e.parse(def)
 			if err != nil {
-				return errv(sheet.ErrName)
+				return c.noName()
 			}
 			if c.e.depth > maxDepth {
-				return errv(sheet.ErrName)
+				return c.noName()
 			}
 			c.e.depth++
+			vars, arr := c.vars, c.arr
+			c.vars, c.arr = nil, true
 			v := c.eval(n)
+			c.vars, c.arr = vars, arr
 			c.e.depth--
 			return v
 		}
 	}
-	return errv(sheet.ErrName)
+	return c.table(&TableRef{Table: name}) // or #NAME?
 }
 
 // mapArgs applies a scalar operation element by element when any operand

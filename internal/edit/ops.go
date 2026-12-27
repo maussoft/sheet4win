@@ -28,7 +28,7 @@ func (d *Doc) each(si int, r sheet.Range, existing bool, f func(a sheet.Addr)) {
 	r = d.clip(si, r)
 	s := d.WB.Sheets[si]
 	if existing && r.Rows()*r.Cols() > s.Len() {
-		for _, a := range s.Addrs() {
+		for _, a := range s.ShownAddrs() {
 			if r.Contains(a) {
 				f(a)
 			}
@@ -38,7 +38,7 @@ func (d *Doc) each(si int, r sheet.Range, existing bool, f func(a sheet.Addr)) {
 	for row := r.From.Row; row <= r.To.Row; row++ {
 		for col := r.From.Col; col <= r.To.Col; col++ {
 			a := sheet.Addr{Row: row, Col: col}
-			if !existing || s.Cell(a) != nil {
+			if !existing || s.Shown(a) != nil {
 				f(a)
 			}
 		}
@@ -54,7 +54,7 @@ func (d *Doc) Clear(si int, r sheet.Range) {
 	d.begin("Clear", false)
 	d.each(si, r, true, func(a sheet.Addr) {
 		c := d.cell(si, a)
-		c.Value, c.Formula = sheet.Value{}, ""
+		clearContent(c)
 		d.set(si, a, c)
 	})
 	d.commit()
@@ -185,6 +185,11 @@ func (d *Doc) Merge(si int, r sheet.Range) {
 	if s == nil || r.Rows()*r.Cols() < 2 {
 		return
 	}
+	for _, t := range s.Tables {
+		if t.Ref.Overlaps(r) {
+			return // Excel does not merge cells of a table
+		}
+	}
 	d.begin("Merge cells", true)
 	s.Merges = withoutOverlaps(s.Merges, r)
 	s.Merges = append(s.Merges, r)
@@ -206,14 +211,10 @@ func (d *Doc) Unmerge(si int, r sheet.Range) {
 	d.commit()
 }
 
-func overlap(a, b sheet.Range) bool {
-	return a.From.Row <= b.To.Row && b.From.Row <= a.To.Row && a.From.Col <= b.To.Col && b.From.Col <= a.To.Col
-}
-
 func withoutOverlaps(ms []sheet.Range, r sheet.Range) []sheet.Range {
 	var out []sheet.Range
 	for _, m := range ms {
-		if !overlap(m, r) {
+		if !m.Overlaps(r) {
 			out = append(out, m)
 		}
 	}
@@ -269,20 +270,17 @@ func (d *Doc) Insert(si int, axis formula.Axis, at, n int) {
 		}
 		moved[b] = c
 	}
+	// An array formula of fixed size grows or shrinks with its cells.
+	for _, a := range s.Addrs() {
+		resizeArray(s.Cell(a), a, axis, at, n)
+	}
 	for a, c := range moved {
 		s.Set(a, c)
 	}
 	// Adjust the formulas of all sheets and the names.
-	for _, other := range d.WB.Sheets {
-		other.Each(func(_ sheet.Addr, c *sheet.Cell) {
-			if c.Formula != "" {
-				c.Formula = formula.Insert(c.Formula, other.Name, s.Name, axis, at, n)
-			}
-		})
-	}
-	for k, v := range d.WB.Names {
-		d.WB.Names[k] = formula.Insert(v, "", s.Name, axis, at, n)
-	}
+	d.eachFormula(func(own, src string) string { return formula.Insert(src, own, s.Name, axis, at, n) })
+	d.insertInTables(s, axis, at, n, limit)
+	d.insertInKept(s, axis, at, n, limit)
 	// Merges.
 	var merges []sheet.Range
 	for _, m := range s.Merges {
@@ -313,6 +311,32 @@ func (d *Doc) Insert(si int, axis formula.Axis, at, n int) {
 		}
 	}
 	d.commit()
+}
+
+// resizeArray changes the size of the array formula c at a, entered with
+// Ctrl+Shift+Enter, for n rows or columns inserted or deleted at at.
+func resizeArray(c *sheet.Cell, a sheet.Addr, axis formula.Axis, at, n int) {
+	if c.Array != sheet.Fixed {
+		return
+	}
+	first, size := a.Row, c.Rows
+	if axis == formula.Cols {
+		first, size = a.Col, c.Cols
+	}
+	last := first + size - 1
+	if at <= first || at > last {
+		return
+	}
+	if n > 0 {
+		size += n
+	} else {
+		size -= min(-n, last-at+1)
+	}
+	if axis == formula.Cols {
+		c.Cols = size
+	} else {
+		c.Rows = size
+	}
 }
 
 // shiftSpan moves the span lo..hi for n inserted (or -n deleted) at at;
@@ -402,7 +426,7 @@ func (d *Doc) Fill(si int, r sheet.Range, down bool) {
 
 // shifted is the cell at from as it would be when copied to to.
 func (d *Doc) shifted(si int, from, to sheet.Addr) *sheet.Cell {
-	c := copyCell(d.WB.Sheets[si].Cell(from))
+	c := copyCell(d.WB.Sheets[si].Shown(from))
 	if c == nil {
 		return nil
 	}

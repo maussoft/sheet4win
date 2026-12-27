@@ -8,6 +8,7 @@ package ui
 import (
 	"unsafe"
 
+	"github.com/maussoft/sheet4win/internal/sheet"
 	"github.com/rodrigocfd/windigo/co"
 	"github.com/rodrigocfd/windigo/ui"
 	"github.com/rodrigocfd/windigo/win"
@@ -20,6 +21,7 @@ type FormulaBar struct {
 	name    win.HWND
 	edit    win.HWND
 	syncing bool
+	grey    bool // the formula of another cell, see edit.Doc.BarText
 }
 
 const (
@@ -59,7 +61,11 @@ func newFormulaBar(a *App, parent ui.Parent) *FormulaBar {
 		}
 	})
 	on.WmCtlColorEdit(func(p ui.WmCtlColor) win.HBRUSH {
-		procSetTextColor.Call(uintptr(p.Hdc()), uintptr(colors.text))
+		fg := colors.text
+		if fb.grey && !a.grid.ed.active() && p.HwndControl() == fb.edit {
+			fg = colors.textDim
+		}
+		procSetTextColor.Call(uintptr(p.Hdc()), uintptr(fg))
 		procSetBkColor.Call(uintptr(p.Hdc()), uintptr(colors.field))
 		return win.HBRUSH(solidBrush(colors.field))
 	})
@@ -87,6 +93,14 @@ func (fb *FormulaBar) SetText(s string) {
 	fb.syncing = true
 	setWindowText(fb.edit, toCRLF(s))
 	fb.syncing = false
+}
+
+// setGrey tells whether the text shown is the formula of another cell.
+func (fb *FormulaBar) setGrey(grey bool) {
+	if fb.grey != grey {
+		fb.grey = grey
+		invalidate(fb.edit)
+	}
 }
 
 // SetName shows the address of the active cell.
@@ -237,6 +251,11 @@ func (t *SheetTabs) layout() {
 		}
 		w, _ := textSize(hdc, font, sheets[i].Name)
 		w += px(28)
+		if sheets[i].State != sheet.Visible {
+			// A hidden sheet has a tab without a width.
+			t.rects = append(t.rects, win.RECT{Left: x, Right: x})
+			continue
+		}
 		t.rects = append(t.rects, win.RECT{Left: x, Top: 0, Right: x + w, Bottom: rc.Bottom - px(3)})
 		x += w + px(2)
 	}
@@ -288,6 +307,9 @@ func (t *SheetTabs) paint() {
 	procIntersectClipRect.Call(hdc, 0, 0, uintptr(t.prev.Left-px(4)), uintptr(rc.Bottom))
 	for i, r := range t.rects {
 		idx := t.first + i
+		if r.Right == r.Left {
+			continue
+		}
 		name := t.a.doc.WB.Sheets[idx].Name
 		font := uiFont(0, 0)
 		fg := colors.text

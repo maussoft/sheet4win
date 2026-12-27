@@ -2,7 +2,9 @@ package edit
 
 import (
 	"fmt"
+	"maps"
 	"math/rand/v2"
+	"slices"
 	"sort"
 	"strings"
 	"testing"
@@ -479,7 +481,7 @@ func TestPasteText(t *testing.T) {
 	if !ok || r.String() != "B2:C5" {
 		t.Fatalf("pasted %v", r)
 	}
-	expect(t, d, 0, map[string]string{"B2": "Name", "C3": "1,200", "C4": "12%", "B5": "multi\nline", "C5": "2400 =C3*2"})
+	expect(t, d, 0, map[string]string{"B2": "Name", "C3": "1,200", "C4": "12%", "B5": "multi\nline", "C5": "2,400 =C3*2"})
 	if d.WB.Sheets[0].Value(at("C3")).Num != 1200 {
 		t.Error("number not parsed")
 	}
@@ -733,10 +735,17 @@ func snapshot(wb *sheet.Workbook) string {
 	for _, s := range wb.Sheets {
 		fmt.Fprintf(&b, "[%s] frozen %d,%d merges %v widths %v heights %v hidden %v %v\n", s.Name, s.FrozenRows, s.FrozenCols, s.Merges,
 			sortedMap(s.ColWidths), sortedMap(s.RowHeights), sortedMap(s.HiddenRows), sortedMap(s.HiddenCols))
-		for _, a := range s.Addrs() {
-			c := s.Cell(a)
-			fmt.Fprintf(&b, "%s %v %q %v\n", a, c.Value, c.Formula, wb.Style(c.Style))
+		fmt.Fprintf(&b, "state %d keep %v\n", s.State, s.Keep)
+		for _, t := range s.Tables {
+			fmt.Fprintf(&b, "table %+v\n", *t)
 		}
+		for _, a := range s.ShownAddrs() {
+			c := s.Shown(a)
+			fmt.Fprintf(&b, "%s %d:%v %q %v\n", a, c.Value.Kind, c.Value, c.Formula, wb.Style(c.Style))
+		}
+	}
+	for _, name := range slices.Sorted(maps.Keys(wb.Keep.Parts)) {
+		fmt.Fprintf(&b, "part %s %s %v\n", name, wb.Keep.Parts[name].Data, wb.Keep.Parts[name].Links)
 	}
 	fmt.Fprintf(&b, "names %v\n", sortedMap(wb.Names))
 	return b.String()
@@ -763,15 +772,24 @@ func TestRandomUndo(t *testing.T) {
 		r := rand.New(rand.NewPCG(seed, 99))
 		d := newDoc(t)
 		d.WB.Names["N"] = "Sheet1!$B$2"
+		if seed%2 == 1 {
+			d = tableDoc(t)
+			d.WB.Names["N"] = "SUM(Sales[Price])"
+		}
+		if seed%4 >= 2 {
+			keepSome(d)
+		}
 		addr := func() sheet.Addr { return sheet.Addr{Row: r.IntN(12), Col: r.IntN(6)} }
 		area := func() sheet.Range {
 			return sheet.Range{From: addr(), To: addr()}.Norm()
 		}
-		inputs := []string{"1", "2.5", "-3", "x", "Item 4", "=A1+B2", "=SUM(A1:C5)", "=N*2", "12%", "2024-01-01", "TRUE", "", "=Sheet2!A1", "=1/0"}
+		inputs := []string{"1", "2.5", "-3", "x", "Item 4", "=A1+B2", "=SUM(A1:C5)", "=N*2", "12%", "2024-01-01", "TRUE", "", "=Sheet2!A1", "=1/0",
+			"=SUM(Sales[Price])", "=[@Item]", "=SUM(Sales[[#All],[Item]:[Total]])", "=ROWS(Sales)", "=Nope", "Item", "Price",
+			"=SEQUENCE(3)", "=A1:B2", "=A1#", "=SUM(C1:D9)"}
 		states := []string{snapshot(d.WB)}
 		var clip *Clip
 		for range 60 {
-			switch r.IntN(16) {
+			switch r.IntN(18) {
 			case 0, 1, 2, 3:
 				d.Input(0, addr(), inputs[r.IntN(len(inputs))])
 			case 4:
@@ -810,7 +828,14 @@ func TestRandomUndo(t *testing.T) {
 				d.Merge(0, area())
 			case 15:
 				d.ReplaceAll(0, "1", "7", FindOptions{})
+			case 16:
+				if len(d.WB.Sheets) < 3 {
+					d.DuplicateSheet(0)
+				}
+			case 17:
+				d.HideSheet(r.IntN(len(d.WB.Sheets)), r.IntN(2) == 0)
 			}
+			checkTables(t, d)
 			if s := snapshot(d.WB); s != states[len(states)-1] {
 				states = append(states, s)
 			}
@@ -888,4 +913,22 @@ func TestKeepStoredValue(t *testing.T) {
 	if v := s.Value(sheet.Addr{Col: 1}); v.Kind != sheet.Error || v.Str != sheet.ErrName {
 		t.Errorf("new unknown function = %v, want #NAME?", v)
 	}
+}
+
+// A cell that refers to one with #NAME? shows it too, and not its value
+// from before; only its own unknown functions keep the stored value.
+func TestUnknownNameSpreads(t *testing.T) {
+	d := newDoc(t, "A1=5", "B1==A1*2", "C1==SUM(A1:B1)", "D1==IFERROR(A1,-1)")
+	expect(t, d, 0, map[string]string{"B1": "10 =A1*2", "C1": "15 =SUM(A1:B1)"})
+	if err := d.Input(0, at("A1"), "=Foo"); err != nil {
+		t.Fatal(err)
+	}
+	expect(t, d, 0, map[string]string{"A1": "#NAME? =Foo", "B1": "#NAME? =A1*2", "C1": "#NAME? =SUM(A1:B1)", "D1": "-1 =IFERROR(A1,-1)"})
+	d.Undo()
+	expect(t, d, 0, map[string]string{"B1": "10 =A1*2", "C1": "15 =SUM(A1:B1)", "D1": "5 =IFERROR(A1,-1)"})
+
+	wb := sheet.New()
+	wb.Sheets[0].Set(at("A1"), &sheet.Cell{Formula: "NOSUCHFUNC(1)", Value: sheet.Num(7)})
+	wb.Sheets[0].Set(at("B1"), &sheet.Cell{Formula: "A1*2", Value: sheet.Num(0)})
+	expect(t, New(wb), 0, map[string]string{"A1": "7 =NOSUCHFUNC(1)", "B1": "14 =A1*2"})
 }

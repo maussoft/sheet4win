@@ -370,10 +370,10 @@ func (a *App) keyInEdit(kind editKind, vk co.VK) bool {
 	switch vk {
 	case co.VK_RETURN:
 		if !e.on {
-			a.startEdit(windowText(a.fb.edit), false, false)
+			a.startEdit("", true, false)
 		}
 		if ctrl {
-			a.commitRange()
+			a.commitRange(shift)
 			return true
 		}
 		a.commitEdit(map[bool]int{false: 1, true: -1}[shift], 0)
@@ -386,6 +386,16 @@ func (a *App) keyInEdit(kind editKind, vk co.VK) bool {
 		return true
 	case co.VK_ESCAPE:
 		a.cancelEdit()
+		return true
+	case co.VK_F4:
+		if !e.on || keyDown(co.VK_MENU) {
+			return false
+		}
+		h := e.h
+		if kind == editBar {
+			h = a.fb.edit
+		}
+		a.cycleRef(h)
 		return true
 	case co.VK_F2:
 		if kind == editCell {

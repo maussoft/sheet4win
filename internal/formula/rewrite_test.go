@@ -223,8 +223,8 @@ func TestMoveRenameDelete(t *testing.T) {
 		{RenameSheet("sheet1!A1", "Sheet1", "My Data"), "'My Data'!A1"},
 		{RenameSheet("'Old one'!A1:B2", "Old one", "New"), "New!A1:B2"},
 		{RenameSheet("Other!A1", "Sheet1", "X"), "Other!A1"},
-		{DeleteSheet("SUM(Sheet2!A1:A3)+A1", "Sheet2"), "SUM(#REF!)+A1"},
-		{DeleteSheet("Sheet3!A1", "Sheet2"), "Sheet3!A1"},
+		{DeleteSheet("SUM(Sheet2!A1:A3)+A1", "Sheet2", nil), "SUM(#REF!)+A1"},
+		{DeleteSheet("Sheet3!A1", "Sheet2", nil), "Sheet3!A1"},
 	}
 	for i, tt := range tests {
 		if tt.got != tt.want {
@@ -430,9 +430,9 @@ func TestImplicitIntersection(t *testing.T) {
 		want float64
 	}{
 		{"K3", "A1:A5", 30},
-		{"K5", "A1:A5*2", 20}, // an array result shows its first value
+		{"K5", "A1:A5*2", 100},
 		{"C10", "A1:E1", 1.5},
-		{"K2", "A1:A5+0", 10},
+		{"K2", "A1:A5+0", 20},
 	}
 	for _, tt := range tests {
 		a, _ := sheet.ParseAddr(tt.at)

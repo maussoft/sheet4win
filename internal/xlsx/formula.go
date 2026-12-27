@@ -4,6 +4,8 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/maussoft/sheet4win/internal/formula"
+
 	"github.com/maussoft/sheet4win/internal/sheet"
 )
 
@@ -251,35 +253,6 @@ func shiftRefAt(f string, i, dr, dc int) (string, int, bool) {
 	return s.String(), n, true
 }
 
-// futureFunctions are the functions newer than Excel 2007, which files
-// store with an "_xlfn." prefix (and a few with "_xlfn._xlws."). Read
-// removes the prefixes; Write puts them back for these names.
-var futureFunctions = map[string]string{}
-
-func init() {
-	for _, name := range strings.Fields(`ACOT ACOTH AGGREGATE ARABIC ARRAYTOTEXT BASE BETA.DIST BETA.INV BINOM.DIST
-		BINOM.DIST.RANGE BINOM.INV BITAND BITLSHIFT BITOR BITRSHIFT BITXOR BYCOL BYROW CEILING.MATH
-		CEILING.PRECISE CHISQ.DIST CHISQ.DIST.RT CHISQ.INV CHISQ.INV.RT CHISQ.TEST CHOOSECOLS CHOOSEROWS
-		COMBINA CONCAT CONFIDENCE.NORM CONFIDENCE.T COT COTH COVARIANCE.P COVARIANCE.S CSC CSCH DAYS
-		DECIMAL DROP ERF.PRECISE ERFC.PRECISE EXPAND EXPON.DIST F.DIST F.DIST.RT F.INV F.INV.RT F.TEST
-		FIELDVALUE FILTERXML FLOOR.MATH FLOOR.PRECISE FORECAST.ETS FORECAST.ETS.CONFINT
-		FORECAST.ETS.SEASONALITY FORECAST.ETS.STAT FORECAST.LINEAR FORMULATEXT GAMMA GAMMA.DIST
-		GAMMA.INV GAMMALN.PRECISE GAUSS HSTACK HYPGEOM.DIST IFNA IFS IMCOSH IMCOT IMCSC IMCSCH IMSEC
-		IMSECH IMSINH IMTAN ISFORMULA ISOMITTED ISOWEEKNUM LAMBDA LET LOGNORM.DIST LOGNORM.INV MAKEARRAY
-		MAP MAXIFS MINIFS MODE.MULT MODE.SNGL MUNIT NEGBINOM.DIST NETWORKDAYS.INTL NORM.DIST NORM.INV
-		NORM.S.DIST NORM.S.INV NUMBERVALUE PDURATION PERCENTILE.EXC PERCENTILE.INC PERCENTRANK.EXC
-		PERCENTRANK.INC PERMUTATIONA PHI POISSON.DIST QUARTILE.EXC QUARTILE.INC RANDARRAY RANK.AVG
-		RANK.EQ REDUCE RRI SCAN SEC SECH SEQUENCE SHEET SHEETS SKEW.P STDEV.P STDEV.S SWITCH T.DIST
-		T.DIST.2T T.DIST.RT T.INV T.INV.2T T.TEST TAKE TEXTAFTER TEXTBEFORE TEXTJOIN TEXTSPLIT TOCOL
-		TOROW UNICHAR UNICODE UNIQUE VALUETOTEXT VAR.P VAR.S VSTACK WEBSERVICE WEIBULL.DIST
-		WORKDAY.INTL WRAPCOLS WRAPROWS XLOOKUP XMATCH XOR Z.TEST ENCODEURL IMAGE`) {
-		futureFunctions[name] = "_xlfn."
-	}
-	for _, name := range []string{"FILTER", "SORT", "SORTBY"} {
-		futureFunctions[name] = "_xlfn._xlws."
-	}
-}
-
 // stripPrefixes removes the "_xlfn." and "_xlws." prefixes of
 // function names, outside string literals.
 func stripPrefixes(f string) string {
@@ -291,6 +264,10 @@ func stripPrefixes(f string) string {
 		switch c := f[i]; {
 		case c == '"' || c == '\'':
 			j := skipQuoted(f, i, c)
+			b.WriteString(f[i:j])
+			i = j
+		case c == '[':
+			j := skipBrackets(f, i)
 			b.WriteString(f[i:j])
 			i = j
 		case strings.HasPrefix(f[i:], "_xlfn.") && (i == 0 || !isWordChar(f[i-1])):
@@ -327,9 +304,7 @@ func addPrefixes(f string) string {
 			}
 			word := f[i:j]
 			if j < len(f) && f[j] == '(' {
-				if p, ok := futureFunctions[strings.ToUpper(word)]; ok {
-					b.WriteString(p)
-				}
+				b.WriteString(formula.FuturePrefix(word))
 			}
 			b.WriteString(word)
 			i = j

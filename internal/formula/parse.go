@@ -15,14 +15,25 @@ type (
 	strNode  struct{ v string }
 	boolNode struct{ v bool }
 	errNode  struct{ code string }
-	refNode  struct{ ref *RefToken }
-	nameNode struct{ name string }
+	refNode  struct {
+		ref *RefToken
+		pos int
+	}
+	nameNode struct {
+		name string
+		pos  int
+	}
+	tableNode struct {
+		ref *TableRef
+		pos int
+	}
 	// rangeNode is the ":" operator between two references or functions
 	// that return references (A1:INDEX(B:B, 3)).
 	rangeNode struct{ a, b Node }
 	callNode  struct {
 		name string // upper case, without the _xlfn. prefix
 		args []Node
+		pos  int
 	}
 	unaryNode struct {
 		op string // "-", "+", "%"
@@ -33,6 +44,15 @@ type (
 		a, b Node
 	}
 	arrayNode struct{ rows [][]Node }
+	// applyNode calls the result of an expression: LAMBDA(x,x+1)(2).
+	applyNode struct {
+		f    Node
+		args []Node
+	}
+	// commonNode is the cells that two references have in common.
+	commonNode struct{ a, b Node }
+	// unionNode is several references together.
+	unionNode struct{ parts []Node }
 	// missingNode is an omitted argument: IF(A1,,2).
 	missingNode struct{}
 )
@@ -43,12 +63,16 @@ func (boolNode) node()    {}
 func (errNode) node()     {}
 func (refNode) node()     {}
 func (nameNode) node()    {}
+func (tableNode) node()   {}
 func (rangeNode) node()   {}
 func (callNode) node()    {}
 func (unaryNode) node()   {}
 func (binNode) node()     {}
 func (arrayNode) node()   {}
+func (applyNode) node()   {}
 func (missingNode) node() {}
+func (commonNode) node()  {}
+func (unionNode) node()   {}
 
 type parser struct {
 	toks []Token
@@ -61,11 +85,14 @@ func Parse(src string) (Node, error) {
 	if err != nil {
 		return nil, err
 	}
-	// Spaces do not matter to the parser (the intersection operator of
-	// Excel is not supported).
+	// Spaces do not matter to the parser, except one between two references:
+	// the operator for the cells they have in common.
 	clean := toks[:0:0]
-	for _, t := range toks {
+	for i, t := range toks {
 		if t.Type != tkSpace {
+			clean = append(clean, t)
+		} else if len(clean) > 0 && i+1 < len(toks) && endsRef(clean[len(clean)-1]) && startsRef(toks[i+1]) {
+			t.Type, t.Text = tkOp, " "
 			clean = append(clean, t)
 		}
 	}
@@ -82,6 +109,21 @@ func Parse(src string) (Node, error) {
 	}
 	return n, nil
 }
+
+func endsRef(t Token) bool {
+	return t.Type == tkRef || t.Type == tkTable || t.Type == tkName || t.Type == tkRParen || t.Type == tkOp && t.Text == "#"
+}
+
+// maybeRef tells whether an expression can give a reference.
+func maybeRef(n Node) bool {
+	switch n.(type) {
+	case *refNode, *tableNode, *rangeNode, *nameNode, *commonNode, *unionNode, *callNode:
+		return true
+	}
+	return false
+}
+
+func startsRef(t Token) bool { return t.Type == tkRef || t.Type == tkTable || t.Type == tkName }
 
 func (p *parser) peek() Token {
 	if p.pos < len(p.toks) {
@@ -170,11 +212,39 @@ func (p *parser) postfix() (Node, error) {
 	return x, nil
 }
 
-// rangeExpr handles the ":" operator, which binds tightest.
+// rangeExpr handles the operators on references: the space between A1:C3 and
+// B:B, and ":", which binds tightest.
 func (p *parser) rangeExpr() (Node, error) {
+	x, err := p.colonExpr()
+	for err == nil && p.peek().Type == tkOp && p.peek().Text == " " {
+		p.next()
+		var y Node
+		y, err = p.colonExpr()
+		x = &commonNode{a: x, b: y}
+	}
+	return x, err
+}
+
+func (p *parser) colonExpr() (Node, error) {
+	if t := p.peek(); t.Type == tkOp && t.Text == "@" {
+		p.next()
+		x, err := p.colonExpr()
+		return &callNode{name: "SINGLE", args: []Node{x}, pos: t.Pos}, err
+	}
 	x, err := p.primary()
 	if err != nil {
 		return nil, err
+	}
+	for p.peek().Type == tkLParen && canCall(x) {
+		p.next()
+		args, err := p.call(Token{})
+		if err != nil {
+			return nil, err
+		}
+		x = &applyNode{f: x, args: args.(*callNode).args}
+	}
+	for p.peek().Type == tkOp && p.peek().Text == "#" {
+		x = &callNode{name: "ANCHORARRAY", args: []Node{x}, pos: p.next().Pos}
 	}
 	for p.peek().Type == tkOp && p.peek().Text == ":" {
 		p.next()
@@ -185,6 +255,17 @@ func (p *parser) rangeExpr() (Node, error) {
 		x = &rangeNode{a: x, b: y}
 	}
 	return x, nil
+}
+
+// canCall tells whether an expression can give a LAMBDA to call.
+func canCall(n Node) bool {
+	switch n := n.(type) {
+	case *applyNode:
+		return true
+	case *callNode:
+		return n.name == "LAMBDA" || n.name == "LET" || funcs[n.name] == nil || n.name == "IF" || n.name == "CHOOSE" || n.name == "INDEX"
+	}
+	return false
 }
 
 func (p *parser) primary() (Node, error) {
@@ -203,11 +284,31 @@ func (p *parser) primary() (Node, error) {
 	case tkError:
 		return &errNode{t.Text}, nil
 	case tkRef:
-		return &refNode{t.Ref}, nil
+		return &refNode{t.Ref, t.Pos}, nil
+	case tkTable:
+		return &tableNode{t.Table, t.Pos}, nil
 	case tkLParen:
 		x, err := p.expr(0)
 		if err != nil {
 			return nil, err
+		}
+		if p.peek().Type == tkComma {
+			// (A1:A3,C1:C3): several ranges together.
+			u := &unionNode{parts: []Node{x}}
+			for p.peek().Type == tkComma {
+				p.next()
+				y, err := p.expr(0)
+				if err != nil {
+					return nil, err
+				}
+				u.parts = append(u.parts, y)
+			}
+			for _, x := range u.parts {
+				if !maybeRef(x) {
+					return nil, &SyntaxError{t.Pos, "only references go together with a comma"}
+				}
+			}
+			x = u
 		}
 		if c := p.next(); c.Type != tkRParen {
 			return nil, &SyntaxError{c.Pos, "expected )"}
@@ -220,7 +321,7 @@ func (p *parser) primary() (Node, error) {
 			p.next()
 			return p.call(t)
 		}
-		return &nameNode{t.Text}, nil
+		return &nameNode{t.Text, t.Pos}, nil
 	case tkEOF:
 		return nil, &SyntaxError{t.Pos, "unexpected end of formula"}
 	}
@@ -232,7 +333,7 @@ func (p *parser) call(name Token) (Node, error) {
 	fn = strings.TrimPrefix(fn, "_XLFN.")
 	fn = strings.TrimPrefix(fn, "_XLWS.")
 	fn = strings.TrimPrefix(fn, "_XLPM.")
-	c := &callNode{name: fn}
+	c := &callNode{name: fn, pos: name.Pos}
 	if p.peek().Type == tkRParen {
 		p.next()
 		return c, nil

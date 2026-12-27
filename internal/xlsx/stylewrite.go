@@ -180,7 +180,12 @@ func (w *writer) stylesXML() string {
 	}
 	b.WriteString(`</cellXfs>`)
 	b.WriteString(`<cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles>`)
-	b.WriteString(`<dxfs count="0"/><tableStyles count="0" defaultTableStyle="TableStyleMedium2" defaultPivotStyle="PivotStyleLight16"/>`)
+	if w.wb.Keep.Dxfs != "" {
+		b.WriteString(w.wb.Keep.Dxfs)
+	} else {
+		b.WriteString(`<dxfs count="0"/>`)
+	}
+	b.WriteString(`<tableStyles count="0" defaultTableStyle="TableStyleMedium2" defaultPivotStyle="PivotStyleLight16"/>`)
 	b.WriteString(`</styleSheet>`)
 	return b.String()
 }

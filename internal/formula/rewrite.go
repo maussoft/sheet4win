@@ -1,6 +1,7 @@
 package formula
 
 import (
+	"slices"
 	"strings"
 
 	"github.com/maussoft/sheet4win/internal/sheet"
@@ -78,6 +79,9 @@ func Insert(src, own, target string, axis Axis, at, n int) string {
 		if r.Invalid {
 			return
 		}
+		if r.Last != "" {
+			return // the rows of several sheets do not move together
+		}
 		name := r.Sheet
 		if name == "" {
 			name = own
@@ -148,6 +152,9 @@ func Move(formula, own, target string, from sheet.Range, dRows, dCols int) strin
 		if r.Invalid || r.Rows || r.Cols {
 			return
 		}
+		if r.Last != "" {
+			return // the rows of several sheets do not move together
+		}
 		name := r.Sheet
 		if name == "" {
 			name = own
@@ -173,12 +180,44 @@ func RenameSheet(src, old, new string) string {
 		if r.Sheet != "" && strings.EqualFold(r.Sheet, old) {
 			r.Sheet = new
 		}
+		if r.Last != "" && strings.EqualFold(r.Last, old) {
+			r.Last = new
+		}
 	})
 }
 
-// DeleteSheet makes the references to a deleted sheet #REF!.
-func DeleteSheet(src, name string) string {
+// DeleteSheet makes the references to a deleted sheet #REF!. sheets are the
+// names of the sheets before it was deleted, in order: a reference such as
+// Jan:Dec!A1 goes on with the sheet next to it.
+func DeleteSheet(src, name string, sheets []string) string {
+	index := func(s string) int {
+		return slices.IndexFunc(sheets, func(x string) bool { return strings.EqualFold(x, s) })
+	}
 	return rewrite(src, func(r *RefToken) {
+		if r.Last != "" {
+			first, last := index(r.Sheet), index(r.Last)
+			gone := index(name)
+			if first < 0 || last < 0 || gone != first && gone != last {
+				return
+			}
+			if first != last {
+				step := 1
+				if first > last {
+					step = -1
+				}
+				if gone == first {
+					first += step
+				} else {
+					last -= step
+				}
+				r.Sheet, r.Last = sheets[first], sheets[last]
+				if first == last {
+					r.Last = ""
+				}
+				return
+			}
+			r.Last = ""
+		}
 		if r.Sheet != "" && strings.EqualFold(r.Sheet, name) {
 			r.Invalid = true
 			r.Sheet = "" // the sheet is gone: #REF!, as in Excel
@@ -201,6 +240,8 @@ func Canonical(src string) string {
 		switch t.Type {
 		case tkRef:
 			repl = t.Ref.String()
+		case tkTable:
+			repl = t.Table.String()
 		case tkName:
 			next := i + 1
 			for next < len(toks) && toks[next].Type == tkSpace {

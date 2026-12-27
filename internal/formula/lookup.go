@@ -2,6 +2,7 @@ package formula
 
 import (
 	"math"
+	"slices"
 	"strings"
 
 	"github.com/maussoft/sheet4win/internal/sheet"
@@ -51,7 +52,27 @@ func init() {
 			return errv(sheet.ErrValue)
 		}
 		for i := 0; i < len(args); i += 2 {
-			b, err := toBool(c.scalarOf(c.eval(args[i])))
+			cond := c.eval(args[i])
+			if c.multi(cond) {
+				// An array: the conditions from here on for each element.
+				vals := []val{cond}
+				for _, a := range args[i+1:] {
+					vals = append(vals, c.eval(a))
+				}
+				return c.mapArgs(vals, func(v []sheet.Value) sheet.Value {
+					for i := 0; i < len(v); i += 2 {
+						b, err := toBool(v[i])
+						if err != nil {
+							return *err
+						}
+						if b {
+							return emptyToZero(v[i+1])
+						}
+					}
+					return sheet.Err(sheet.ErrNA)
+				})
+			}
+			b, err := toBool(c.scalarOf(cond))
 			if err != nil {
 				return scalar(*err)
 			}
@@ -82,10 +103,47 @@ func init() {
 		if v.kind == vScalar && v.v.Kind == sheet.Error && v.v.Str == sheet.ErrNA {
 			return c.eval(args[1])
 		}
+		if c.multi(v) {
+			a := c.toArray(v)
+			if !slices.ContainsFunc(a.v, func(x sheet.Value) bool { return x.Kind == sheet.Error && x.Str == sheet.ErrNA }) {
+				return v
+			}
+			return c.mapArgs([]val{v, c.eval(args[1])}, func(x []sheet.Value) sheet.Value {
+				if x[0].Kind == sheet.Error && x[0].Str == sheet.ErrNA {
+					return x[1]
+				}
+				return x[0]
+			})
+		}
 		return v
 	})
 	regLazy("SWITCH", 3, -1, func(c *ctx, args []Node) val {
-		x := c.scalarOf(c.eval(args[0]))
+		first := c.eval(args[0])
+		if c.multi(first) {
+			vals := []val{first}
+			for _, a := range args[1:] {
+				vals = append(vals, c.eval(a))
+			}
+			return c.mapArgs(vals, func(v []sheet.Value) sheet.Value {
+				if v[0].IsError() {
+					return v[0]
+				}
+				rest := v[1:]
+				for i := 0; i+1 < len(rest); i += 2 {
+					if rest[i].IsError() {
+						return rest[i]
+					}
+					if compare(v[0], rest[i]) == 0 && typeRank(v[0]) == typeRank(rest[i]) {
+						return emptyToZero(rest[i+1])
+					}
+				}
+				if len(rest)%2 == 1 {
+					return emptyToZero(rest[len(rest)-1])
+				}
+				return sheet.Err(sheet.ErrNA)
+			})
+		}
+		x := c.scalarOf(first)
 		if x.IsError() {
 			return scalar(x)
 		}
@@ -228,18 +286,22 @@ func init() {
 		if args[0].kind != vRef {
 			return errv(sheet.ErrValue)
 		}
-		cell := args[0].ref.sh.Cell(args[0].ref.r.From)
-		return boolean(cell != nil && cell.Formula != "")
+		return c.eachCell(args[0], func(cell *sheet.Cell) sheet.Value { return sheet.Boolean(cell != nil && cell.Formula != "") })
 	})
 	reg("FORMULATEXT", 1, 1, func(c *ctx, args []val) val {
 		if args[0].kind != vRef {
 			return errv(sheet.ErrValue)
 		}
-		cell := args[0].ref.sh.Cell(args[0].ref.r.From)
-		if cell == nil || cell.Formula == "" {
-			return errv(sheet.ErrNA)
-		}
-		return str("=" + cell.Formula)
+		return c.eachCell(args[0], func(cell *sheet.Cell) sheet.Value {
+			if cell == nil || cell.Formula == "" {
+				return sheet.Err(sheet.ErrNA)
+			}
+			f := cell.Formula
+			if cell.Array == sheet.OneValue {
+				f = Explicit(f, c.e.WB.Names)
+			}
+			return sheet.Str("=" + Show(f))
+		})
 	})
 	reg("NA", 0, 0, func(c *ctx, args []val) val { return errv(sheet.ErrNA) })
 	regScalar("ERROR.TYPE", 1, 1, func(a []sheet.Value) sheet.Value {
@@ -279,6 +341,9 @@ func init() {
 	// ---- references ----
 	reg("ROW", 0, 1, func(c *ctx, args []val) val {
 		if len(args) == 0 || isMissing(args[0]) {
+			if c.fixed != nil && c.fixed.Rows > 1 { // {=ROW()} for several rows
+				return c.lineNumbers(sheet.Range{From: c.at, To: sheet.Addr{Row: c.at.Row + c.fixed.Rows - 1, Col: c.at.Col}}, true)
+			}
 			return num(float64(c.at.Row + 1))
 		}
 		if args[0].kind != vRef {
@@ -288,14 +353,13 @@ func init() {
 		if r.Rows() == 1 {
 			return num(float64(r.From.Row + 1))
 		}
-		a := newArray(r.Rows(), 1)
-		for i := 0; i < a.rows; i++ {
-			a.v[i] = sheet.Num(float64(r.From.Row + i + 1))
-		}
-		return arrVal(a)
+		return c.lineNumbers(r, true)
 	})
 	reg("COLUMN", 0, 1, func(c *ctx, args []val) val {
 		if len(args) == 0 || isMissing(args[0]) {
+			if c.fixed != nil && c.fixed.Cols > 1 {
+				return c.lineNumbers(sheet.Range{From: c.at, To: sheet.Addr{Row: c.at.Row, Col: c.at.Col + c.fixed.Cols - 1}}, false)
+			}
 			return num(float64(c.at.Col + 1))
 		}
 		if args[0].kind != vRef {
@@ -305,11 +369,7 @@ func init() {
 		if r.Cols() == 1 {
 			return num(float64(r.From.Col + 1))
 		}
-		a := newArray(1, r.Cols())
-		for i := 0; i < a.cols; i++ {
-			a.v[i] = sheet.Num(float64(r.From.Col + i + 1))
-		}
-		return arrVal(a)
+		return c.lineNumbers(r, false)
 	})
 	reg("ROWS", 1, 1, func(c *ctx, args []val) val {
 		if args[0].isErr() {
@@ -392,12 +452,21 @@ func init() {
 			return scalar(*err)
 		}
 		toks, lerr := Lex(strings.TrimSpace(text))
+		if lerr == nil && len(toks) == 1 && toks[0].Type == tkTable {
+			if v := c.table(toks[0].Table); v.kind == vRef {
+				return v
+			}
+			return errv(sheet.ErrRef)
+		}
 		if lerr != nil || len(toks) != 1 || toks[0].Type != tkRef {
 			// A defined name works too.
 			for k := range c.e.WB.Names {
 				if strings.EqualFold(k, text) {
 					return c.name(k)
 				}
+			}
+			if _, t := c.e.WB.Table(text); t != nil {
+				return c.table(&TableRef{Table: text})
 			}
 			return errv(sheet.ErrRef)
 		}
@@ -498,7 +567,7 @@ func init() {
 		}
 		return src
 	})
-	reg("MATCH", 2, 3, func(c *ctx, args []val) val {
+	regLift("MATCH", 2, 3, argAt(0), func(c *ctx, args []val) val {
 		x := c.scalarOf(args[0])
 		if x.IsError() {
 			return scalar(x)
@@ -526,7 +595,7 @@ func init() {
 		}
 		return num(float64(i + 1))
 	})
-	reg("XMATCH", 2, 4, func(c *ctx, args []val) val {
+	regLift("XMATCH", 2, 4, argAt(0), func(c *ctx, args []val) val {
 		x := c.scalarOf(args[0])
 		if x.IsError() {
 			return scalar(x)
@@ -623,9 +692,9 @@ func init() {
 			return scalar(c.cellAt(table, n-1, i))
 		}
 	}
-	reg("VLOOKUP", 3, 4, vh(true))
-	reg("HLOOKUP", 3, 4, vh(false))
-	reg("LOOKUP", 2, 3, func(c *ctx, args []val) val {
+	regLift("VLOOKUP", 3, 4, argAt(0, 2), vh(true))
+	regLift("HLOOKUP", 3, 4, argAt(0, 2), vh(false))
+	regLift("LOOKUP", 2, 3, argAt(0), func(c *ctx, args []val) val {
 		x := c.scalarOf(args[0])
 		if x.IsError() {
 			return scalar(x)
@@ -667,7 +736,7 @@ func init() {
 		}
 		return scalar(res[i])
 	})
-	reg("XLOOKUP", 3, 6, func(c *ctx, args []val) val {
+	regLift("XLOOKUP", 3, 6, argAt(0), func(c *ctx, args []val) val {
 		x := c.scalarOf(args[0])
 		if x.IsError() {
 			return scalar(x)

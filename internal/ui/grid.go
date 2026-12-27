@@ -16,6 +16,7 @@ import (
 	"unsafe"
 
 	"github.com/maussoft/sheet4win/internal/numfmt"
+	"github.com/maussoft/sheet4win/internal/rules"
 	"github.com/maussoft/sheet4win/internal/sheet"
 	"github.com/rodrigocfd/windigo/co"
 	"github.com/rodrigocfd/windigo/ui"
@@ -488,6 +489,14 @@ func (g *Grid) events() {
 	on.WmKillFocus(func(_ ui.WmKillFocus) { invalidate(g.Hwnd()) })
 	on.WmKeyDown(func(p ui.WmKey) { g.key(p.VirtualKeyCode()) })
 	on.WmChar(func(p ui.WmChar) { g.char(p.CharCode()) })
+	on.Wm(co.WM(wmSysKeyDown), func(p ui.Wm) uintptr {
+		// Alt+Down opens the list of a cell; the rest is for Windows.
+		if co.VK(p.WParam) == co.VK_DOWN && g.chooseValue() {
+			return 0
+		}
+		r, _, _ := procDefWindowProcW.Call(uintptr(g.Hwnd()), wmSysKeyDown, uintptr(p.WParam), uintptr(p.LParam))
+		return r
+	})
 	on.WmLButtonDown(g.mouseDown)
 	on.WmMouseMove(g.mouseMove)
 	on.WmLButtonUp(g.mouseUp)
@@ -601,6 +610,17 @@ func (g *Grid) mouseDown(p ui.WmMouse) {
 		}
 	}
 	g.Hwnd().SetFocus()
+	if box, ok := g.listButton(g.rows(), g.cols()); ok && inRect(box, pt) {
+		g.chooseValue()
+		return
+	}
+	if kind == hitCell && keyDown(co.VK_CONTROL) {
+		if t, l := g.a.rulesOf().Link(a); t+l != "" {
+			g.Select(a)
+			g.a.openLink(a)
+			return
+		}
+	}
 	shift := p.HasShift()
 	switch kind {
 	case hitCorner:
@@ -816,7 +836,7 @@ func (g *Grid) key(vk co.VK) {
 			if vk == co.VK_PRIOR {
 				d = -1
 			}
-			g.a.switchSheet(g.a.si + d)
+			g.a.switchSheet(g.a.visibleSheet(g.a.si, d))
 			return
 		}
 		n := g.visibleRows()
@@ -1055,14 +1075,8 @@ func (g *Grid) paint() {
 	// Fills.
 	for _, r := range rows {
 		for _, c := range cols {
-			cell := s.Cell(sheet.Addr{Row: r.i, Col: c.i})
-			if cell == nil || cell.Style == 0 {
-				continue
-			}
-			if f, ok := rgb(wb.Style(cell.Style).Fill); ok {
-				box := win.RECT{Left: c.pos, Top: r.pos, Right: c.pos + c.size, Bottom: r.pos + r.size}
-				fillRect(hdc, &box, f)
-			}
+			box := win.RECT{Left: c.pos, Top: r.pos, Right: c.pos + c.size, Bottom: r.pos + r.size}
+			g.fillCell(hdc, sheet.Addr{Row: r.i, Col: c.i}, box, false)
 		}
 	}
 	// Grid lines.
@@ -1074,12 +1088,12 @@ func (g *Grid) paint() {
 		bottom = min(bottom, rows[len(rows)-1].pos+rows[len(rows)-1].size)
 	}
 	for _, r := range rows {
-		if r.size > 0 {
+		if r.size > 0 && !s.NoGrid {
 			line(hdc, g.headerW(), r.pos+r.size-1, right, r.pos+r.size-1, colors.grid)
 		}
 	}
 	for _, c := range cols {
-		if c.size > 0 {
+		if c.size > 0 && !s.NoGrid {
 			line(hdc, c.pos+c.size-1, g.headerH(), c.pos+c.size-1, bottom, colors.grid)
 		}
 	}
@@ -1091,13 +1105,7 @@ func (g *Grid) paint() {
 		}
 		box.Right--
 		box.Bottom--
-		bg := colors.cell
-		if c := s.Cell(m.From); c != nil {
-			if f, ok := rgb(wb.Style(c.Style).Fill); ok {
-				bg = f
-			}
-		}
-		fillRect(hdc, &box, bg)
+		g.fillCell(hdc, m.From, box, true)
 	}
 	g.tintSelection(hdc, rows, cols)
 	// Text.
@@ -1111,7 +1119,7 @@ func (g *Grid) paint() {
 				continue
 			}
 			a := sheet.Addr{Row: r.i, Col: c.i}
-			cell := s.Cell(a)
+			cell := s.Shown(a)
 			if cell == nil || cell.Value.Kind == sheet.Empty {
 				continue
 			}
@@ -1150,6 +1158,7 @@ func (g *Grid) paint() {
 		}
 	}
 	g.paintSelection(hdc, rows, cols)
+	g.paintMarks(hdc, rows, cols)
 	g.paintHeaders(hdc, rows, cols, rc)
 	// The lines of the frozen panes.
 	if s.FrozenRows > 0 {
@@ -1180,9 +1189,12 @@ func (g *Grid) paint() {
 func (g *Grid) paintText(hdc uintptr, si int, a sheet.Addr, cell *sheet.Cell, box win.RECT, rows, after, before []span, merged bool) {
 	s := g.sheet()
 	wb := g.a.doc.WB
-	st := wb.Style(cell.Style)
+	st, look := g.styleOf(a)
 	res := numfmt.Format(cell.Value, st.NumFmt, wb.Date1904)
 	text := res.Text
+	if look.HideValue && look.Icon == rules.NoIcon {
+		return
+	}
 	color := colors.cellText
 	if c, ok := rgb(st.Color); ok {
 		color = c
@@ -1198,6 +1210,15 @@ func (g *Grid) paintText(hdc uintptr, si int, a sheet.Addr, cell *sheet.Cell, bo
 	inner := win.RECT{Left: box.Left + pad, Top: box.Top, Right: box.Right - pad, Bottom: box.Bottom}
 	if st.Indent > 0 {
 		inner.Left += int32(float64(st.Indent) * 9 * g.scale())
+	}
+	if look.Icon != rules.NoIcon {
+		c, _ := rgb(look.IconColor)
+		size := max(int32(10*g.scale()), 6)
+		drawShape(hdc, look.Icon, inner.Left, (inner.Top+inner.Bottom-size)/2, size, c)
+		if look.HideValue {
+			return
+		}
+		inner.Left += size + pad
 	}
 	width := inner.Right - inner.Left
 	align := st.HAlign
@@ -1263,7 +1284,7 @@ func (g *Grid) paintText(hdc uintptr, si int, a sheet.Addr, cell *sheet.Cell, bo
 		tw := textWidth(hdc, text)
 		if tw > width {
 			empty := func(sp span) bool {
-				c := s.Cell(sheet.Addr{Row: a.Row, Col: sp.i})
+				c := s.Shown(sheet.Addr{Row: a.Row, Col: sp.i})
 				if c != nil && (c.Value.Kind != sheet.Empty || c.Formula != "") {
 					return false
 				}
@@ -1427,6 +1448,12 @@ func (g *Grid) paintSelection(hdc uintptr, rows, cols []span) {
 			fillRect(hdc, &handle, colors.selLine)
 		}
 	}
+	// The cells that the array formula of the active cell fills.
+	if area, ok := g.sheet().SpillAt(g.cur); ok && !g.ed.active() {
+		if ab, ok := g.rangeRect(area, rows, cols); ok {
+			frame(hdc, win.RECT{Left: ab.Left - 1, Top: ab.Top - 1, Right: ab.Right, Bottom: ab.Bottom}, colors.spill)
+		}
+	}
 	// The range a fill drag reaches.
 	if g.drag == dragFill && g.hasFill {
 		if fb, ok := g.rangeRect(g.fillTo, rows, cols); ok {
@@ -1470,13 +1497,7 @@ func (g *Grid) tintSelection(hdc uintptr, rows, cols []span) {
 	if active, ok := g.cellRect(g.cur, rows, cols); ok {
 		active.Right--
 		active.Bottom--
-		bg := colors.cell
-		if c := g.sheet().Cell(g.cur); c != nil {
-			if f, ok := rgb(g.a.doc.WB.Style(c.Style).Fill); ok {
-				bg = f
-			}
-		}
-		fillRect(hdc, &active, bg)
+		g.fillCell(hdc, g.cur, active, true)
 	}
 }
 

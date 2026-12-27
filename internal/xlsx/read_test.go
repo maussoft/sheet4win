@@ -4,6 +4,7 @@ import (
 	"archive/zip"
 	"bytes"
 	"fmt"
+	"io"
 	"math"
 	"sort"
 	"strings"
@@ -66,8 +67,8 @@ func sheetPkg(sheetData string, over map[string]string) []byte {
 // cellsOf describes the cells of a sheet as "A1=n:1 B1=s:x A2=f:SUM(A1)".
 func cellsOf(s *sheet.Sheet) string {
 	var out []string
-	for _, a := range s.Addrs() {
-		c := s.Cell(a)
+	for _, a := range s.ShownAddrs() {
+		c := s.Shown(a)
 		kind := "_ntbe"[c.Value.Kind : c.Value.Kind+1]
 		if c.Value.Kind == sheet.Empty {
 			kind = "_"
@@ -144,6 +145,22 @@ func TestReadCells(t *testing.T) {
 				t.Errorf("cells %q, want %q", got, tt.want)
 			}
 		})
+	}
+}
+
+// LibreOffice writes booleans as 1 and 0 with a format of its own. Other
+// numbers with that format are not booleans and keep their value.
+func TestReadBoolFormat(t *testing.T) {
+	styles := `<styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
+<numFmts count="1"><numFmt numFmtId="164" formatCode="&quot;TRUE&quot;;&quot;TRUE&quot;;&quot;FALSE&quot;"/></numFmts>
+<cellXfs count="2"><xf numFmtId="0"/><xf numFmtId="164" applyNumberFormat="1"/></cellXfs></styleSheet>`
+	data := `<row r="1"><c r="A1" s="1"><v>1</v></c><c r="B1" s="1"><v>0</v></c><c r="C1" s="1"><v>10</v></c><c r="D1" s="1"><v>0.5</v></c></row>`
+	wb, err := Read(sheetPkg(data, map[string]string{"xl/styles.xml": styles}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, want := cellsOf(wb.Sheets[0]), "A1=b:TRUE B1=b:FALSE C1=n:10 D1=n:0.5"; got != want {
+		t.Errorf("cells %q, want %q", got, want)
 	}
 }
 
@@ -625,4 +642,62 @@ func FuzzRead(f *testing.F) {
 			t.Fatalf("%d sheets, then %d", len(wb.Sheets), len(again.Sheets))
 		}
 	})
+}
+
+// TestLambdaRoundTrip checks that the names of LET and LAMBDA get the
+// prefixes that Excel needs, and lose them when read.
+func TestLambdaRoundTrip(t *testing.T) {
+	wb := sheet.New()
+	formulas := []string{
+		"LET(x,2,LAMBDA(a,[b],IF(ISOMITTED(b),a*x,b))(4))",
+		"SUM(BYROW(A1:B2,SUM))",
+		"SORTBY(A1:A2,B1:B2)",
+		"NETWORKDAYS.INTL(1,20)",
+		"DOUBLE(4)",
+	}
+	for i, f := range formulas {
+		wb.Sheets[0].SetFormula(sheet.Addr{Row: i, Col: 3}, f)
+	}
+	wb.Names["DOUBLE"] = "LAMBDA(n,n*2)"
+	data, err := Write(wb)
+	if err != nil {
+		t.Fatal(err)
+	}
+	z, err := zip.NewReader(bytes.NewReader(data), int64(len(data)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	all := ""
+	for _, f := range z.File {
+		r, err := f.Open()
+		if err != nil {
+			t.Fatal(err)
+		}
+		b, _ := io.ReadAll(r)
+		r.Close()
+		all += string(b)
+	}
+	for _, want := range []string{
+		"_xlfn.LET(_xlpm.x,2,_xlfn.LAMBDA(_xlpm.a,_xlop.b,IF(_xlfn.ISOMITTED(_xlpm.b),_xlpm.a*_xlpm.x,_xlpm.b))(4))",
+		"SUM(_xlfn.BYROW(A1:B2,_xleta.SUM))",
+		">_xlfn.SORTBY(A1:A2,B1:B2)<",
+		">NETWORKDAYS.INTL(1,20)<",
+		"_xlfn.LAMBDA(_xlpm.n,_xlpm.n*2)<",
+	} {
+		if !strings.Contains(all, want) {
+			t.Errorf("the file lacks %s", want)
+		}
+	}
+	back, err := Read(data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i, f := range formulas {
+		if c := back.Sheets[0].Cell(sheet.Addr{Row: i, Col: 3}); c == nil || c.Formula != f {
+			t.Errorf("read back %v, want %s", c, f)
+		}
+	}
+	if back.Names["DOUBLE"] != "LAMBDA(n,n*2)" {
+		t.Errorf("name = %q", back.Names["DOUBLE"])
+	}
 }

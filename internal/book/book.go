@@ -169,7 +169,7 @@ func Shown(wb *sheet.Workbook, c sheet.Cell) string {
 // nothing is lost.
 func Lossy(wb *sheet.Workbook, f Format) []string {
 	if f == XLSX {
-		return nil
+		return wb.Keep.Lost
 	}
 	var out []string
 	if len(wb.Sheets) > 1 {

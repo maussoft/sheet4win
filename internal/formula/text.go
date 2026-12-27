@@ -2,6 +2,7 @@ package formula
 
 import (
 	"math"
+	"slices"
 	"strconv"
 	"strings"
 	"unicode"
@@ -33,6 +34,17 @@ func textFn(name string, min, max, nText int, f func(s []string, n []float64, gi
 		}
 		return f(ss, ns, len(a))
 	})
+}
+
+// delimAt is the length of the longest delimiter at s[i:], or 0.
+func delimAt(s string, i int, delims []string, fold bool) int {
+	n := 0
+	for _, d := range delims {
+		if len(d) > n && len(s)-i >= len(d) && (s[i:i+len(d)] == d || fold && strings.EqualFold(s[i:i+len(d)], d)) {
+			n = len(d)
+		}
+	}
+	return n
 }
 
 func runes(s string) []rune { return []rune(s) }
@@ -389,68 +401,69 @@ func init() {
 	regScalar("DOLLAR", 1, 2, fixed(true))
 	textAround := func(after bool) func(c *ctx, args []val) val {
 		return func(c *ctx, args []val) val {
-			text, err := c.strOf(args[0])
+			var delims []string
+			for _, v := range c.values(args[1]) {
+				if v.IsError() {
+					return scalar(v)
+				}
+				delims = append(delims, toStr(v))
+			}
+			n, err := c.optInt(args, 2, 1)
 			if err != nil {
 				return scalar(*err)
 			}
-			delim, err := c.strOf(args[1])
+			fold, err := c.optInt(args, 3, 0)
 			if err != nil {
 				return scalar(*err)
 			}
-			n := 1
-			if len(args) > 2 && !isMissing(args[2]) {
-				if n, err = c.intOf(args[2]); err != nil {
-					return scalar(*err)
+			atEnd, err := c.optInt(args, 4, 0)
+			if err != nil {
+				return scalar(*err)
+			}
+			return c.mapArgs(args[:1], func(v []sheet.Value) sheet.Value {
+				if v[0].IsError() {
+					return v[0]
 				}
-			}
-			fold := false
-			if len(args) > 3 && !isMissing(args[3]) {
-				f, ferr := c.numOf(args[3])
-				if ferr != nil {
-					return scalar(*ferr)
+				text := toStr(v[0])
+				if n == 0 {
+					return sheet.Err(sheet.ErrValue)
 				}
-				fold = f != 0
-			}
-			if n == 0 {
-				return errv(sheet.ErrValue)
-			}
-			hay, nd := text, delim
-			if fold {
-				hay, nd = strings.ToLower(text), strings.ToLower(delim)
-			}
-			var idx []int
-			for i := 0; nd != "" && i <= len(hay)-len(nd); {
-				j := strings.Index(hay[i:], nd)
-				if j < 0 {
-					break
-				}
-				idx = append(idx, i+j)
-				i += j + len(nd)
-			}
-			if nd == "" {
-				if n > 0 {
-					idx = []int{0}
+				var at [][2]int // where each delimiter starts and ends
+				if slices.Contains(delims, "") {
+					at = [][2]int{{0, 0}}
+					if n < 0 {
+						at = [][2]int{{len(text), len(text)}}
+					}
 				} else {
-					idx = []int{len(hay)}
+					for i := 0; i < len(text); {
+						if m := delimAt(text, i, delims, fold == 1); m > 0 {
+							at = append(at, [2]int{i, i + m})
+							i += m
+						} else {
+							i++
+						}
+					}
+					if atEnd != 0 && n > 0 {
+						at = append(at, [2]int{len(text), len(text)})
+					} else if atEnd != 0 {
+						at = append([][2]int{{0, 0}}, at...)
+					}
 				}
-				n = 1
-			}
-			var at int
-			switch {
-			case n > 0 && n <= len(idx):
-				at = idx[n-1]
-			case n < 0 && -n <= len(idx):
-				at = idx[len(idx)+n]
-			default:
-				if len(args) > 5 {
-					return args[5]
+				i := n - 1
+				if n < 0 {
+					i = len(at) + n
 				}
-				return errv(sheet.ErrNA)
-			}
-			if after {
-				return str(text[at+len(delim):])
-			}
-			return str(text[:at])
+				if i < 0 || i >= len(at) {
+					if len(args) > 5 && !isMissing(args[5]) {
+						return c.scalarOf(args[5])
+					}
+					return sheet.Err(sheet.ErrNA)
+				}
+				if after {
+					return sheet.Str(text[at[i][1]:])
+				}
+				return sheet.Str(text[:at[i][0]])
+			})
 		}
 	}
 	reg("TEXTBEFORE", 2, 6, textAround(false))

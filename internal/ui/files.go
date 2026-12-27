@@ -323,6 +323,9 @@ func (a *App) write(path string, f book.Format) bool {
 	if lost := book.Lossy(a.doc.WB, f); len(lost) > 0 && !a.warned {
 		msg := fmt.Sprintf("%s keeps the values as they are shown, but %s.\n\nSave as %s anyway?",
 			strings.ToUpper(f.Ext()), joinAnd(lost), strings.ToUpper(f.Ext()))
+		if f == book.XLSX {
+			msg = fmt.Sprintf("This workbook has content that %s does not know. When it is saved, %s.\n\nSave it anyway?", appName, joinAnd(lost))
+		}
 		ret, _ := a.wnd.Hwnd().MessageBox(msg, appName, co.MB_YESNO|co.MB_ICONEXCLAMATION)
 		if ret != co.ID_YES {
 			return false

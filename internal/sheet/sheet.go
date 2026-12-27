@@ -128,6 +128,13 @@ type Cell struct {
 	Formula string
 	// Style is an index in Workbook.Styles; 0 is the default style.
 	Style int
+	// Array tells how a formula with more than one value is shown; Rows and
+	// Cols are the size of a Fixed one.
+	Array      ArrayKind
+	Rows, Cols int
+	// Spill is the whole result of an array formula that has more than one
+	// value; Value is its first.
+	Spill *Spill
 }
 
 // Sheet is a table of cells.
@@ -143,8 +150,15 @@ type Sheet struct {
 	HiddenRows map[int]bool
 
 	Merges []Range
+	Tables []*Table
 	// Frozen rows at the top and columns at the left.
 	FrozenRows, FrozenCols int
+	State                  int  // Visible, Hidden or VeryHidden
+	NoGrid                 bool // no grid lines
+	Keep                   Keep
+
+	spills    []Range         // of array formulas, see SetSpills
+	spillCols map[int][]Range // the same by column, sorted
 }
 
 // Default sizes, in points: Excel's 8.43 characters of Calibri 11, and 15pt
@@ -163,12 +177,14 @@ func NewSheet(name string) *Sheet {
 // Cell returns the cell at a, or nil.
 func (s *Sheet) Cell(a Addr) *Cell { return s.cells[a] }
 
-// Value returns the value at a; empty when there is no cell.
+// Value returns the value at a, also when an array formula spills it there;
+// empty when there is none.
 func (s *Sheet) Value(a Addr) Value {
-	if c := s.cells[a]; c != nil {
+	if c := s.cells[a]; c.filled() {
 		return c.Value
 	}
-	return Value{}
+	v, _ := s.spilled(a)
+	return v
 }
 
 // Set puts a cell at a; a nil cell, or one without a value, formula or
@@ -236,6 +252,9 @@ func (s *Sheet) Used() (rows, cols int) {
 		rows = max(rows, a.Row+1)
 		cols = max(cols, a.Col+1)
 	}
+	for _, r := range s.spills {
+		rows, cols = max(rows, r.To.Row+1), max(cols, r.To.Col+1)
+	}
 	return
 }
 
@@ -244,6 +263,9 @@ func (s *Sheet) Extent() (rows, cols int) {
 	for a := range s.cells {
 		rows = max(rows, a.Row+1)
 		cols = max(cols, a.Col+1)
+	}
+	for _, r := range s.spills {
+		rows, cols = max(rows, r.To.Row+1), max(cols, r.To.Col+1)
 	}
 	for _, m := range s.Merges {
 		rows = max(rows, m.To.Row+1)
@@ -298,7 +320,12 @@ func (s *Sheet) Clone() *Sheet {
 		n.HiddenRows[k] = v
 	}
 	n.Merges = append([]Range(nil), s.Merges...)
+	for _, t := range s.Tables {
+		n.Tables = append(n.Tables, t.Clone())
+	}
 	n.FrozenRows, n.FrozenCols = s.FrozenRows, s.FrozenCols
+	n.State, n.NoGrid, n.Keep = s.State, s.NoGrid, s.Keep.Clone()
+	n.SetSpills(s.spills)
 	return n
 }
 
@@ -312,6 +339,7 @@ type Workbook struct {
 	// Names are the defined names: a name and its formula (without "="),
 	// such as "Sheet1!$A$1:$B$4".
 	Names map[string]string
+	Keep  KeepBook
 
 	styleIndex map[Style]int
 }
@@ -406,7 +434,7 @@ func (wb *Workbook) CellStyle(s *Sheet, a Addr) Style {
 
 // Clone makes a deep copy.
 func (wb *Workbook) Clone() *Workbook {
-	n := &Workbook{Styles: append([]Style(nil), wb.Styles...), Date1904: wb.Date1904, Names: map[string]string{}}
+	n := &Workbook{Styles: append([]Style(nil), wb.Styles...), Date1904: wb.Date1904, Names: map[string]string{}, Keep: wb.Keep.Clone()}
 	for k, v := range wb.Names {
 		n.Names[k] = v
 	}

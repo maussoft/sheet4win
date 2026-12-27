@@ -35,6 +35,9 @@ type step struct {
 	name          string
 	changes       []change
 	before, after *sheet.Workbook
+	// The areas of the array formulas on each sheet before and after: when
+	// two need the same cells, the one that had them keeps them.
+	spillsBefore, spillsAfter [][]sheet.Range
 }
 
 type change struct {
@@ -65,6 +68,16 @@ func (d *Doc) Sheet(i int) *sheet.Sheet {
 // Modified tells whether there are changes since MarkSaved.
 func (d *Doc) Modified() bool { return d.version != d.saved }
 
+// Version changes with every step.
+func (d *Doc) Version() int { return d.version }
+
+// TakeBack undoes the last step for good, as if it was not done.
+func (d *Doc) TakeBack() {
+	if d.Undo() {
+		d.redo = d.redo[:len(d.redo)-1]
+	}
+}
+
 // MarkSaved records that the workbook is saved as it is.
 func (d *Doc) MarkSaved() { d.saved = d.version }
 
@@ -92,7 +105,7 @@ const maxUndo = 200
 
 // begin starts a step. A structural step keeps a copy of the workbook.
 func (d *Doc) begin(name string, structural bool) {
-	d.cur = &step{name: name}
+	d.cur = &step{name: name, spillsBefore: d.spills()}
 	if structural {
 		d.cur.before = d.WB.Clone()
 	}
@@ -102,8 +115,15 @@ func (d *Doc) begin(name string, structural bool) {
 // the workbook is recalculated.
 func (d *Doc) commit() {
 	s := d.cur
-	d.cur = nil
 	if s == nil {
+		return
+	}
+	n := len(s.changes)
+	d.syncTables()
+	d.cur = nil
+	if len(s.changes) > n && d.unchanged(s.changes) {
+		// A header that was cleared and got its old name back.
+		d.E.Recalc()
 		return
 	}
 	if s.before != nil {
@@ -121,6 +141,24 @@ func (d *Doc) commit() {
 	d.redo = nil
 	d.version++
 	d.E.Recalc()
+	s.spillsAfter = d.spills()
+}
+
+// spills lists the areas of the array formulas of each sheet.
+func (d *Doc) spills() [][]sheet.Range {
+	out := make([][]sheet.Range, len(d.WB.Sheets))
+	for i, s := range d.WB.Sheets {
+		out[i] = s.Spills()
+	}
+	return out
+}
+
+func (d *Doc) setSpills(areas [][]sheet.Range) {
+	for i, s := range d.WB.Sheets {
+		if i < len(areas) {
+			s.SetSpills(areas[i])
+		}
+	}
 }
 
 func (d *Doc) revert(s *step) {
@@ -132,6 +170,7 @@ func (d *Doc) revert(s *step) {
 		c := s.changes[i]
 		d.WB.Sheets[c.sheet].Set(c.at, copyCell(c.old))
 	}
+	d.syncTables()
 }
 
 func (d *Doc) apply(s *step) {
@@ -142,6 +181,7 @@ func (d *Doc) apply(s *step) {
 	for _, c := range s.changes {
 		d.WB.Sheets[c.sheet].Set(c.at, copyCell(c.new))
 	}
+	d.syncTables()
 }
 
 // replace puts a copy of wb in place of the workbook; the *Workbook stays
@@ -165,6 +205,7 @@ func (d *Doc) Undo() bool {
 	s := d.undo[len(d.undo)-1]
 	d.undo = d.undo[:len(d.undo)-1]
 	d.revert(s)
+	d.setSpills(s.spillsBefore)
 	d.redo = append(d.redo, s)
 	d.version--
 	d.E.Recalc()
@@ -179,6 +220,7 @@ func (d *Doc) Redo() bool {
 	s := d.redo[len(d.redo)-1]
 	d.redo = d.redo[:len(d.redo)-1]
 	d.apply(s)
+	d.setSpills(s.spillsAfter)
 	d.undo = append(d.undo, s)
 	d.version++
 	d.E.Recalc()
@@ -244,7 +286,7 @@ type Parsed struct {
 // are recognised.
 func (d *Doc) ParseInput(text string) (Parsed, error) {
 	if formula.IsFormula(text) {
-		src := strings.TrimSpace(text[1:])
+		src := formula.Close(strings.TrimSpace(text[1:]))
 		if err := formula.Valid(src); err != nil {
 			return Parsed{}, &FormulaError{src, err}
 		}
@@ -260,12 +302,20 @@ func (d *Doc) ParseInput(text string) (Parsed, error) {
 		return Parsed{Value: sheet.Str("=")}, nil
 	}
 	v, f := numfmt.ParseInput(text, d.WB.Date1904)
+	if src := formula.Close(strings.TrimSpace(text)); v.Kind == sheet.Text && formula.IsCalculation(src, d.WB) {
+		return Parsed{Formula: formula.Canonical(src)}, nil
+	}
 	return Parsed{Value: v, NumFmt: f}, nil
 }
 
 // Input sets a cell to typed text (see ParseInput); empty text clears the
 // cell's content and keeps its formatting.
 func (d *Doc) Input(si int, a sheet.Addr, text string) error {
+	if s := d.Sheet(si); s != nil {
+		if c := s.Cell(a); c != nil && c.Formula != "" && text == d.EditText(si, a) {
+			return nil // the same formula; one of before dynamic arrays stays so
+		}
+	}
 	return d.InputRange(si, sheet.Range{From: a, To: a}, text)
 }
 
@@ -275,11 +325,17 @@ func (d *Doc) InputRange(si int, r sheet.Range, text string) error {
 	if d.Sheet(si) == nil {
 		return ErrSheet
 	}
-	p, err := d.ParseInput(text)
+	r = r.Norm()
+	p, err := d.parseAt(si, r.From, text)
 	if err != nil {
 		return err
 	}
-	r = r.Norm()
+	if whole, err := d.fixedArray(si, r); err != nil {
+		if r.From != r.To || r.From != whole.From || p.Formula == "" {
+			return err
+		}
+		return d.InputArray(si, whole, text) // another formula for the array
+	}
 	d.begin("Typing", false)
 	for row := r.From.Row; row <= r.To.Row; row++ {
 		for col := r.From.Col; col <= r.To.Col; col++ {
@@ -291,13 +347,70 @@ func (d *Doc) InputRange(si int, r sheet.Range, text string) error {
 	return nil
 }
 
+// ErrArrayPart is returned for a change to some of the cells of an array
+// formula entered with Ctrl+Shift+Enter.
+var ErrArrayPart = errors.New("You can't change part of an array.")
+
+// fixedArray finds an array formula entered with Ctrl+Shift+Enter that is
+// partly in r.
+func (d *Doc) fixedArray(si int, r sheet.Range) (sheet.Range, error) {
+	s := d.WB.Sheets[si]
+	for _, area := range s.Spills() {
+		if c := s.Cell(area.From); c != nil && c.Array == sheet.Fixed && area.Overlaps(r) && !(r.Contains(area.From) && r.Contains(area.To)) {
+			return area, ErrArrayPart
+		}
+	}
+	return sheet.Range{}, nil
+}
+
+// InputArray enters a formula as one array formula for all cells of r
+// (Ctrl+Shift+Enter).
+func (d *Doc) InputArray(si int, r sheet.Range, text string) error {
+	if d.Sheet(si) == nil {
+		return ErrSheet
+	}
+	r = r.Norm()
+	p, err := d.parseAt(si, r.From, text)
+	if err != nil {
+		return err
+	}
+	if p.Formula == "" || r.Rows()*r.Cols() > maxCells {
+		return d.InputRange(si, r, text)
+	}
+	if _, err := d.fixedArray(si, r); err != nil {
+		return err
+	}
+	d.begin("Typing", false)
+	d.each(si, r, true, func(a sheet.Addr) {
+		c := d.cell(si, a)
+		clearContent(c)
+		d.set(si, a, c)
+	})
+	d.put(si, r.From, p, 0, 0)
+	c := d.cell(si, r.From)
+	c.Array, c.Rows, c.Cols = sheet.Fixed, r.Rows(), r.Cols()
+	d.set(si, r.From, c)
+	d.commit()
+	return nil
+}
+
+// clearContent removes the value or formula of a cell.
+func clearContent(c *sheet.Cell) { *c = sheet.Cell{Style: c.Style} }
+
 // put sets parsed input in a cell, moving a formula by dr, dc.
 func (d *Doc) put(si int, a sheet.Addr, p Parsed, dr, dc int) {
 	c := d.cell(si, a)
-	c.Value, c.Formula = p.Value, ""
+	clearContent(c)
+	c.Value = p.Value
 	if p.Formula != "" {
-		c.Formula = formula.Shift(p.Formula, dr, dc)
+		c.Formula, c.Array = formula.Shift(p.Formula, dr, dc), sheet.Dynamic
 		c.Value = sheet.Value{}
+		if d.WB.Style(c.Style).NumFmt == "" {
+			s := d.WB.Sheets[si]
+			p.NumFmt = formula.ResultFormat(c.Formula, s, d.WB, func(s *sheet.Sheet, a sheet.Addr) string {
+				return d.WB.CellStyle(s, a).NumFmt
+			})
+		}
 	}
 	if p.NumFmt != "" {
 		st := d.WB.Style(c.Style)
@@ -324,7 +437,7 @@ func (d *Doc) EditText(si int, a sheet.Addr) string {
 		return ""
 	}
 	if c.Formula != "" {
-		return "=" + c.Formula
+		return d.formulaText(c)
 	}
 	v := c.Value
 	switch v.Kind {
@@ -345,6 +458,35 @@ func (d *Doc) EditText(si int, a sheet.Addr) string {
 		return v.Str
 	}
 	return v.String()
+}
+
+// formulaText is the formula of a cell as Excel shows it, with "=".
+func (d *Doc) formulaText(c *sheet.Cell) string {
+	f := c.Formula
+	if c.Array == sheet.OneValue {
+		f = formula.Explicit(f, d.WB.Names)
+	}
+	return "=" + formula.Show(f)
+}
+
+// BarText is the text of the formula bar for a cell that is not being
+// edited: like EditText, but an array formula entered with Ctrl+Shift+Enter
+// is in braces, and a cell that an array formula fills shows that formula;
+// other tells that it is the formula of another cell.
+func (d *Doc) BarText(si int, a sheet.Addr) (text string, other bool) {
+	s := d.Sheet(si)
+	if s == nil {
+		return "", false
+	}
+	if s.IsSpilled(a) {
+		r, _ := s.SpillAt(a)
+		a, other = r.From, true
+	}
+	text = d.EditText(si, a)
+	if c := s.Cell(a); c != nil && c.Array == sheet.Fixed {
+		text = "{" + text + "}"
+	}
+	return text, other
 }
 
 // editDate shows a date for editing: m/d/yyyy for dates, with h:mm:ss
@@ -371,7 +513,7 @@ func (d *Doc) Display(si int, a sheet.Addr) numfmt.Result {
 	if s == nil {
 		return numfmt.Result{}
 	}
-	c := s.Cell(a)
+	c := s.Shown(a)
 	if c == nil {
 		return numfmt.Result{}
 	}
@@ -381,13 +523,14 @@ func (d *Doc) Display(si int, a sheet.Addr) numfmt.Result {
 // sameWorkbook tells whether two workbooks have the same sheets, cells,
 // layout and names (the style list is not compared: it only grows).
 func sameWorkbook(a, b *sheet.Workbook) bool {
-	if len(a.Sheets) != len(b.Sheets) || a.Date1904 != b.Date1904 || !maps.Equal(a.Names, b.Names) {
+	if len(a.Sheets) != len(b.Sheets) || a.Date1904 != b.Date1904 || !maps.Equal(a.Names, b.Names) ||
+		!maps.Equal(a.Keep.Parts, b.Keep.Parts) {
 		return false
 	}
 	for i, x := range a.Sheets {
 		y := b.Sheets[i]
-		if x.Name != y.Name || x.FrozenRows != y.FrozenRows || x.FrozenCols != y.FrozenCols || x.Len() != y.Len() ||
-			!slices.Equal(x.Merges, y.Merges) || !maps.Equal(x.ColWidths, y.ColWidths) || !maps.Equal(x.RowHeights, y.RowHeights) ||
+		if x.Name != y.Name || x.FrozenRows != y.FrozenRows || x.FrozenCols != y.FrozenCols || x.State != y.State || x.NoGrid != y.NoGrid || !x.Keep.Equal(y.Keep) || x.Len() != y.Len() ||
+			!slices.Equal(x.Merges, y.Merges) || !slices.EqualFunc(x.Tables, y.Tables, (*sheet.Table).Equal) || !maps.Equal(x.ColWidths, y.ColWidths) || !maps.Equal(x.RowHeights, y.RowHeights) ||
 			!maps.Equal(x.HiddenRows, y.HiddenRows) || !maps.Equal(x.HiddenCols, y.HiddenCols) {
 			return false
 		}
@@ -407,5 +550,5 @@ func sameWorkbook(a, b *sheet.Workbook) bool {
 // sameFormula tells whether two cells have the same formula and style; their
 // values are results, which recalculation sets.
 func sameFormula(a, b *sheet.Cell) bool {
-	return a.Formula != "" && a.Formula == b.Formula && a.Style == b.Style
+	return a.Formula != "" && a.Formula == b.Formula && a.Style == b.Style && a.Array == b.Array && a.Rows == b.Rows && a.Cols == b.Cols
 }

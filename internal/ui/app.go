@@ -20,6 +20,7 @@ import (
 	"github.com/maussoft/sheet4win/internal/edit"
 	"github.com/maussoft/sheet4win/internal/formula"
 	"github.com/maussoft/sheet4win/internal/numfmt"
+	"github.com/maussoft/sheet4win/internal/rules"
 	"github.com/maussoft/sheet4win/internal/sheet"
 	"github.com/rodrigocfd/windigo/co"
 	"github.com/rodrigocfd/windigo/ui"
@@ -103,6 +104,8 @@ const (
 	cmdDuplicateSheet
 	cmdSheetLeft
 	cmdSheetRight
+	cmdHideSheet
+	cmdUnhideSheet
 	cmdSortAsc
 	cmdSortDesc
 	cmdAutoSum
@@ -168,6 +171,9 @@ type App struct {
 	textColor, fillColor uint32
 	editSheet            int // the sheet of the cell being edited
 	updating             bool
+
+	rules      *rules.Rules // of rulesSheet, see rulesOf
+	rulesSheet *sheet.Sheet
 
 	find  findState
 	views map[*sheet.Sheet]view // where each sheet was scrolled to
@@ -398,6 +404,12 @@ func (a *App) refresh() {
 	if a.si >= len(a.doc.WB.Sheets) {
 		a.si = len(a.doc.WB.Sheets) - 1
 	}
+	if a.sheet().State != sheet.Visible {
+		if a.si = max(a.visibleSheet(a.si, 1), a.visibleSheet(a.si, -1)); a.si < 0 {
+			a.si = 0
+		}
+	}
+	a.rules = nil
 	a.grid.updateScroll()
 	invalidate(a.grid.Hwnd())
 	a.tabs.Show()
@@ -455,7 +467,9 @@ type view struct {
 func (a *App) selectionChanged() {
 	g := a.grid
 	if !g.ed.active() {
-		a.fb.SetText(a.doc.EditText(a.si, g.cur))
+		text, other := a.doc.BarText(a.si, g.cur)
+		a.fb.setGrey(other)
+		a.fb.SetText(text)
 	}
 	sel := g.sel()
 	name := g.cur.String()
@@ -493,6 +507,9 @@ func (a *App) updateStatus() {
 		}
 	}
 	right = append(right, fmt.Sprintf("%d%%", int(math.Round(a.grid.zoom*100))))
+	if hint := a.cellHint(); hint != "" && !a.grid.ed.active() {
+		mode = hint
+	}
 	a.sb.SetText(mode, strings.Join(right, "     "))
 }
 
@@ -576,6 +593,10 @@ func (a *App) startEdit(text string, keep, enterMode bool) {
 func (a *App) editChanged(text string, from win.HWND) {
 	g := a.grid
 	if from == a.fb.edit {
+		// The braces around an array formula are not part of it.
+		if strings.HasPrefix(text, "{=") {
+			text = strings.TrimSuffix(text[1:], "}")
+		}
 		if !g.ed.active() {
 			a.editSheet = a.si
 			g.ed.open(text, false)
@@ -610,8 +631,13 @@ func (a *App) commitEdit(dr, dc int) bool {
 	if a.si != a.editSheet { // pointing at another sheet: back to the cell
 		a.switchSheetKeepEdit(a.editSheet)
 	}
+	version := a.doc.Version()
 	if err := a.doc.Input(a.si, g.cur, text); err != nil {
 		a.wnd.Hwnd().MessageBox(err.Error(), appName, co.MB_ICONEXCLAMATION)
+		g.ed.focus()
+		return false
+	}
+	if !a.checkInput(g.cur, version) {
 		g.ed.focus()
 		return false
 	}
@@ -622,11 +648,16 @@ func (a *App) commitEdit(dr, dc int) bool {
 	return true
 }
 
-// commitRange stores the text in every selected cell (Ctrl+Enter).
-func (a *App) commitRange() {
+// commitRange stores the text in every selected cell (Ctrl+Enter), or as one
+// array formula for all of them (Ctrl+Shift+Enter).
+func (a *App) commitRange(array bool) {
 	g := a.grid
 	text := a.editText()
-	if err := a.doc.InputRange(a.si, g.sel(), text); err != nil {
+	input := a.doc.InputRange
+	if array {
+		input = a.doc.InputArray
+	}
+	if err := input(a.si, g.sel(), text); err != nil {
 		a.wnd.Hwnd().MessageBox(err.Error(), appName, co.MB_ICONEXCLAMATION)
 		return
 	}
@@ -973,15 +1004,24 @@ func (a *App) command(id uint16) {
 			a.afterChange()
 		}
 	case cmdSheetLeft, cmdSheetRight:
-		to := a.si - 1
+		to := a.visibleSheet(a.si, -1)
 		if id == cmdSheetRight {
-			to = a.si + 1
+			to = a.visibleSheet(a.si, 1)
 		}
 		if to >= 0 && to < len(a.doc.WB.Sheets) {
 			a.doc.MoveSheet(a.si, to)
 			a.si = to
 			a.afterChange()
 		}
+	case cmdHideSheet:
+		if err := a.doc.HideSheet(a.si, true); err != nil {
+			a.wnd.Hwnd().MessageBox(sentence(err), appName, co.MB_ICONEXCLAMATION)
+			return
+		}
+		a.afterChange()
+		g.Reset()
+	case cmdUnhideSheet:
+		a.unhideSheet()
 	case cmdSortAsc, cmdSortDesc:
 		a.sort(id == cmdSortDesc)
 	case cmdAutoSum:
@@ -1167,7 +1207,7 @@ func (a *App) autofitCol(col int) {
 	widest := int32(0)
 	rows, _ := s.Extent()
 	for r := range rows {
-		c := s.Cell(sheet.Addr{Row: r, Col: col})
+		c := s.Shown(sheet.Addr{Row: r, Col: col})
 		if c == nil || c.Value.Kind == sheet.Empty {
 			continue
 		}
@@ -1466,7 +1506,8 @@ func (a *App) menuBar(index int, at win.POINT) {
 		rows := subMenu(cmdRowHeight, "&Height...", cmdHideRows, "Hi&de", cmdUnhideRows, "&Unhide")
 		cols := subMenu(cmdColWidth, "&Width...", cmdAutofit, "&AutoFit", cmdHideCols, "Hi&de", cmdUnhideCols, "&Unhide")
 		sheetM := subMenu(cmdRenameSheet, "&Rename...", cmdDuplicateSheet, "D&uplicate", cmdDeleteSheet, "&Delete",
-			cmdSheetLeft, "Move &left", cmdSheetRight, "Move ri&ght")
+			cmdSheetLeft, "Move &left", cmdSheetRight, "Move ri&ght", cmdHideSheet, "&Hide", cmdUnhideSheet, "U&nhide...")
+		enableItems(sheetM, a.hasHidden(), cmdUnhideSheet)
 		menuItems(m, cmdBold, "&Bold\tCtrl+B", cmdItalic, "&Italic\tCtrl+I", cmdUnderline, "&Underline\tCtrl+U",
 			cmdStrike, "Stri&kethrough\tCtrl+5", cmdGrow, "&Grow font\tCtrl+Shift+>", cmdShrink, "Shrin&k font\tCtrl+Shift+<", nil,
 			a.numFmtMenu(st.NumFmt), "&Number", align, "&Align", cmdWrap, "&Wrap text", cmdMerge, "&Merge and center",
@@ -1731,10 +1772,12 @@ func (a *App) sheetMenu(at win.POINT) {
 	m, _ := win.CreatePopupMenu()
 	defer m.DestroyMenu()
 	menuItems(m, cmdInsertSheet, "&Insert sheet", cmdDuplicateSheet, "D&uplicate", cmdRenameSheet, "&Rename...", cmdDeleteSheet, "&Delete", nil,
-		cmdSheetLeft, "Move &left", cmdSheetRight, "Move ri&ght")
+		cmdSheetLeft, "Move &left", cmdSheetRight, "Move ri&ght", nil, cmdHideSheet, "&Hide", cmdUnhideSheet, "U&nhide...")
+	enableItems(m, a.hasHidden(), cmdUnhideSheet)
+	enableItems(m, a.visibleSheet(a.si, 1) >= 0 || a.visibleSheet(a.si, -1) >= 0, cmdHideSheet)
 	enableItems(m, len(a.doc.WB.Sheets) > 1, cmdDeleteSheet)
-	enableItems(m, a.si > 0, cmdSheetLeft)
-	enableItems(m, a.si < len(a.doc.WB.Sheets)-1, cmdSheetRight)
+	enableItems(m, a.visibleSheet(a.si, -1) >= 0, cmdSheetLeft)
+	enableItems(m, a.visibleSheet(a.si, 1) >= 0, cmdSheetRight)
 	a.choose(a.popup(m, at))
 }
 

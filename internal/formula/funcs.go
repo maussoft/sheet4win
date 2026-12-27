@@ -2,6 +2,7 @@ package formula
 
 import (
 	"math"
+	"slices"
 	"strings"
 
 	"github.com/maussoft/sheet4win/internal/sheet"
@@ -13,12 +14,41 @@ type fnDef struct {
 	min, max int // max -1 is any number
 	f        func(c *ctx, args []val) val
 	lazy     func(c *ctx, args []Node) val
+	// single tells which arguments take one value: given an array there,
+	// the function is computed for each element.
+	single func(i int) bool
+	mapped bool // f does that itself
 }
 
 var funcs = map[string]*fnDef{}
 
 func reg(name string, min, max int, f func(c *ctx, args []val) val) {
+	if single := moreSingles[name]; single != nil {
+		regLift(name, min, max, single, f)
+		return
+	}
 	funcs[name] = &fnDef{min: min, max: max, f: f}
+}
+
+// regLift registers a function that takes one value for some arguments, see
+// lift.
+func regLift(name string, min, max int, single func(i int) bool, f func(c *ctx, args []val) val) {
+	funcs[name] = &fnDef{min: min, max: max, f: lift(single, f), single: single}
+}
+
+func anyArg(int) bool { return true }
+
+// moreSingles are the arguments that take one value, for functions
+// registered with reg.
+var moreSingles = map[string]func(i int) bool{
+	"ADDRESS": anyArg, "DATE": anyArg, "DATEDIF": anyArg, "DDB": anyArg, "EFFECT": anyArg, "FV": anyArg,
+	"HYPERLINK": anyArg, "IPMT": anyArg, "NOMINAL": anyArg, "NPER": anyArg, "PMT": anyArg, "PPMT": anyArg,
+	"PV": anyArg, "RANDBETWEEN": anyArg, "RATE": anyArg, "REGEXTEST": anyArg, "REGEXREPLACE": anyArg,
+	"SLN": anyArg, "SYD": anyArg, "TEXTAFTER": argAt(0, 2, 3, 4, 5), "TEXTBEFORE": argAt(0, 2, 3, 4, 5),
+	"TIME": anyArg, "FORECAST": argAt(0), "FORECAST.LINEAR": argAt(0), "INDEX": argAt(1, 2),
+	"NETWORKDAYS": argAt(0, 1), "NETWORKDAYS.INTL": argAt(0, 1), "WORKDAY": argAt(0, 1),
+	"WORKDAY.INTL": argAt(0, 1), "PROB": argAt(2, 3), "SUBTOTAL": argAt(0), "Z.TEST": argAt(1),
+	"NPV": argAt(0), "REGEXEXTRACT": argAt(0, 1),
 }
 
 func regLazy(name string, min, max int, f func(c *ctx, args []Node) val) {
@@ -29,6 +59,7 @@ func regLazy(name string, min, max int, f func(c *ctx, args []Node) val) {
 // ranges it is applied element by element.
 func regScalar(name string, min, max int, f func(args []sheet.Value) sheet.Value) {
 	reg(name, min, max, func(c *ctx, args []val) val { return c.mapArgs(args, f) })
+	funcs[name].single, funcs[name].mapped = anyArg, true
 }
 
 // regNum registers a function of numbers.
@@ -46,10 +77,90 @@ func regNum(name string, min, max int, f func(x []float64) sheet.Value) {
 	})
 }
 
+// lift makes a function that takes single values for some arguments (single
+// tells which, by index) accept arrays there: it is computed for every
+// element, so SUM(COUNTIF(A:A,{"x","y"})) counts both. A range is an array in
+// an array formula; else it gives one value, by implicit intersection.
+func lift(single func(i int) bool, f func(c *ctx, args []val) val) func(c *ctx, args []val) val {
+	return func(c *ctx, args []val) val {
+		var at []int
+		var arrs []val
+		for i, a := range args {
+			if !single(i) {
+				continue
+			}
+			if a.kind == vRef && c.arr && a.ref.r.From != a.ref.r.To {
+				a = arrVal(c.toArray(a))
+			}
+			if a.kind == vArray && len(a.arr.v) > 0 {
+				at = append(at, i)
+				arrs = append(arrs, a)
+			}
+		}
+		if at == nil {
+			return f(c, args)
+		}
+		one := append([]val(nil), args...)
+		size := 1
+		for _, a := range arrs {
+			size = max(size, len(a.arr.v))
+		}
+		if size == 1 {
+			for j, i := range at {
+				one[i] = scalar(arrs[j].arr.v[0])
+			}
+			return f(c, one)
+		}
+		// Equal elements are computed once: a whole column of criteria has
+		// many blanks, and each takes a pass over the range.
+		type key [2]sheet.Value
+		done := map[key]sheet.Value{}
+		return c.mapArgs(arrs, func(x []sheet.Value) sheet.Value {
+			var k key
+			if len(x) <= len(k) {
+				copy(k[:], x)
+				if v, ok := done[k]; ok {
+					return v
+				}
+			}
+			for j, i := range at {
+				one[i] = scalar(x[j])
+			}
+			v := f(c, one)
+			if v.kind == vArray && len(v.arr.v) > 0 {
+				v = scalar(v.arr.v[0])
+			}
+			res := c.intersect(v).v
+			if len(x) <= len(k) {
+				done[k] = res
+			}
+			return res
+		})
+	}
+}
+
+// argAt is for lift: the arguments with these indexes.
+func argAt(idx ...int) func(int) bool {
+	return func(i int) bool { return slices.Contains(idx, i) }
+}
+
+// Criteria of COUNTIFS (range, criterion, ...) and of SUMIFS (the range to
+// sum first), for lift.
+func oddArgs(i int) bool  { return i%2 == 1 }
+func evenArgs(i int) bool { return i > 0 && i%2 == 0 }
+
 func (c *ctx) call(n *callNode) val {
 	def := funcs[n.name]
-	if def == nil {
-		return errv(sheet.ErrName)
+	if def == nil || c.vars.find(n.name) != nil {
+		// A name that holds a LAMBDA.
+		v := c.name(n.name)
+		if v.kind == vLambda {
+			return c.applyNodes(v.fn, n.args)
+		}
+		if v.isErr() {
+			return v
+		}
+		return errv(sheet.ErrValue)
 	}
 	if len(n.args) < def.min || def.max >= 0 && len(n.args) > def.max {
 		return errv(sheet.ErrValue)
@@ -57,10 +168,20 @@ func (c *ctx) call(n *callNode) val {
 	if def.lazy != nil {
 		return def.lazy(c, n.args)
 	}
+	if len(n.args) > 0 {
+		if u, ok := n.args[0].(*unionNode); ok && (n.name == "AREAS" || n.name == "INDEX") {
+			return c.areas(n, u)
+		}
+	}
 	args := make([]val, len(n.args))
+	arr := c.arr
+	if n.name == "SUMPRODUCT" || n.name == "MMULT" {
+		c.arr = true // these take arrays in any formula
+	}
 	for i, a := range n.args {
 		args[i] = c.eval(a)
 	}
+	c.arr = arr
 	return def.f(c, args)
 }
 
@@ -666,7 +787,18 @@ func init() {
 		if n < 0 || n > 3999 {
 			return errValue(sheet.ErrValue)
 		}
-		return sheet.Str(roman(int(n)))
+		form := 0.0
+		if len(a) > 1 && a[1].Kind == sheet.Bool {
+			form = 4 - 4*a[1].Num // TRUE is the classic form
+		} else if len(a) > 1 {
+			if form, err = toNum(a[1]); err != nil {
+				return *err
+			}
+		}
+		if form = math.Trunc(form); form < 0 || form > 4 {
+			return errValue(sheet.ErrValue)
+		}
+		return sheet.Str(roman(int(n), int(form)))
 	})
 	regScalar("ARABIC", 1, 1, func(a []sheet.Value) sheet.Value {
 		s := strings.ToUpper(strings.TrimSpace(toStr(a[0])))
@@ -727,12 +859,15 @@ func formatBase(n uint64, radix int) string {
 	return string(b)
 }
 
-func roman(n int) string {
-	vals := []int{1000, 900, 500, 400, 100, 90, 50, 40, 10, 9, 5, 4, 1}
-	syms := []string{"M", "CM", "D", "CD", "C", "XC", "L", "XL", "X", "IX", "V", "IV", "I"}
+// roman writes a number in roman numerals; the forms 1 to 4 are ever
+// shorter ones: 499 is CDXCIX, LDVLIV, XDIX, VDIV and ID.
+func roman(n, form int) string {
+	vals := []int{1000, 999, 995, 990, 950, 900, 500, 499, 495, 490, 450, 400, 100, 99, 95, 90, 50, 49, 45, 40, 10, 9, 5, 4, 1}
+	syms := []string{"M", "IM", "VM", "XM", "LM", "CM", "D", "ID", "VD", "XD", "LD", "CD", "C", "IC", "VC", "XC", "L", "IL", "VL", "XL", "X", "IX", "V", "IV", "I"}
+	forms := []int{0, 4, 3, 2, 1, 0, 0, 4, 3, 2, 1, 0, 0, 2, 1, 0, 0, 2, 1, 0, 0, 0, 0, 0, 0}
 	var b strings.Builder
 	for i, v := range vals {
-		for n >= v {
+		for forms[i] <= form && n >= v {
 			b.WriteString(syms[i])
 			n -= v
 		}

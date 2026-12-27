@@ -100,7 +100,7 @@ func TestPrefixes(t *testing.T) {
 		{"_xlfn.MAXIFS(A:A,B:B,\">0\")", "MAXIFS(A:A,B:B,\">0\")"},
 		{"_xlfn.SWITCH(A1,1,\"a\",\"b\")", "SWITCH(A1,1,\"a\",\"b\")"},
 		{"_xlfn.UNIQUE(A1:A9)", "UNIQUE(A1:A9)"},
-		{"_xlfn._xlws.SORTBY(A1:A9,B1:B9)", "SORTBY(A1:A9,B1:B9)"},
+		{"_xlfn.SORTBY(A1:A9,B1:B9)", "SORTBY(A1:A9,B1:B9)"},
 	}
 	for _, tt := range tests {
 		t.Run("strip "+tt.file, func(t *testing.T) {

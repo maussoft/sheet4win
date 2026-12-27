@@ -275,7 +275,7 @@ func init() {
 			c.each(r, func(v sheet.Value) bool { return true })
 			rr := clip(r.ref.sh, r.ref.r)
 			for row := rr.From.Row; row <= rr.To.Row; row++ {
-				if fn > 100 && r.ref.sh.HiddenRows[row] {
+				if r.ref.sh.HiddenRows[row] && (fn > 100 || filteredOut(r.ref.sh, sheet.Addr{Row: row, Col: rr.From.Col})) {
 					continue
 				}
 				for col := rr.From.Col; col <= rr.To.Col; col++ {
@@ -347,6 +347,19 @@ func init() {
 			copy(a.v, xs)
 			return funcs[names[fn]].f(c, []val{arrVal(a), args[3]})
 		}
+		if fn == 13 {
+			var xs []sheet.Value
+			for _, a := range args[2:] {
+				for _, v := range c.values(a) {
+					if v.Kind == sheet.Number || v.IsError() && !errs {
+						xs = append(xs, v)
+					}
+				}
+			}
+			a := newArray(len(xs), 1)
+			copy(a.v, xs)
+			return funcs["MODE.SNGL"].f(c, []val{arrVal(a)})
+		}
 		return subtotal(c, code, args[2:], errs)
 	})
 
@@ -381,93 +394,87 @@ func init() {
 		return arrVal(t)
 	})
 	reg("SORT", 1, 4, func(c *ctx, args []val) val {
+		if args[0].isErr() {
+			return args[0]
+		}
 		a := c.toArray(args[0])
-		x, err := optNums(c, args[1:], []float64{1, 1, 0})
+		byCol, err := c.optBool(args, 3, false)
 		if err != nil {
 			return scalar(*err)
 		}
-		idx, order, byCol := int(x[0]), x[1], x[2] != 0
-		n, width := a.rows, a.cols
-		if byCol {
-			n, width = a.cols, a.rows
+		list := func(i int) ([]float64, *sheet.Value) {
+			if i >= len(args) || isMissing(args[i]) {
+				return []float64{1}, nil
+			}
+			var out []float64
+			for _, v := range c.values(args[i]) {
+				f, err := toNum(v)
+				if err != nil {
+					return nil, err
+				}
+				out = append(out, math.Trunc(f))
+			}
+			return out, nil
 		}
-		if idx < 1 || idx > width || order != 1 && order != -1 {
+		idx, err := list(1)
+		if err != nil {
+			return scalar(*err)
+		}
+		orders, err := list(2)
+		if err != nil {
+			return scalar(*err)
+		}
+		if len(orders) != 1 && len(orders) != len(idx) {
 			return errv(sheet.ErrValue)
 		}
-		perm := make([]int, n)
-		for i := range perm {
-			perm[i] = i
-		}
-		key := func(i int) sheet.Value {
+		var keys []sortKey
+		for k, i := range idx {
+			order := orders[min(k, len(orders)-1)]
+			width := a.cols
 			if byCol {
-				return a.at(idx-1, i)
+				width = a.rows
 			}
-			return a.at(i, idx-1)
-		}
-		sort.SliceStable(perm, func(i, j int) bool {
-			r := sortCompare(key(perm[i]), key(perm[j]))
-			if order < 0 {
-				return r > 0
-			}
-			return r < 0
-		})
-		out := newArray(a.rows, a.cols)
-		for k, p := range perm {
-			for w := 0; w < width; w++ {
-				if byCol {
-					out.set(w, k, emptyToZero(a.at(w, p)))
-				} else {
-					out.set(k, w, emptyToZero(a.at(p, w)))
-				}
-			}
-		}
-		return arrVal(out)
-	})
-	reg("SORTBY", 2, -1, func(c *ctx, args []val) val {
-		a := c.toArray(args[0])
-		type key struct {
-			v     []sheet.Value
-			order float64
-		}
-		var keys []key
-		for i := 1; i < len(args); i += 2 {
-			k := c.toArray(args[i])
-			if len(k.v) != a.rows {
+			if i < 1 || int(i) > width || order != 1 && order != -1 {
 				return errv(sheet.ErrValue)
 			}
-			order := 1.0
-			if i+1 < len(args) {
-				o, err := c.numOf(args[i+1])
-				if err != nil {
-					return scalar(*err)
+			key := sortKey{desc: order < 0}
+			if byCol {
+				for j := range a.cols {
+					key.v = append(key.v, a.at(int(i)-1, j))
 				}
-				order = o
-			}
-			keys = append(keys, key{k.v, order})
-		}
-		perm := make([]int, a.rows)
-		for i := range perm {
-			perm[i] = i
-		}
-		sort.SliceStable(perm, func(i, j int) bool {
-			for _, k := range keys {
-				r := sortCompare(k.v[perm[i]], k.v[perm[j]])
-				if r != 0 {
-					if k.order < 0 {
-						return r > 0
-					}
-					return r < 0
+			} else {
+				for j := range a.rows {
+					key.v = append(key.v, a.at(j, int(i)-1))
 				}
 			}
-			return false
-		})
-		out := newArray(a.rows, a.cols)
-		for k, p := range perm {
-			for w := 0; w < a.cols; w++ {
-				out.set(k, w, emptyToZero(a.at(p, w)))
-			}
+			keys = append(keys, key)
 		}
-		return arrVal(out)
+		return sortArray(a, keys, byCol)
+	})
+	reg("SORTBY", 2, -1, func(c *ctx, args []val) val {
+		if args[0].isErr() {
+			return args[0]
+		}
+		a := c.toArray(args[0])
+		var keys []sortKey
+		byCol := false
+		for i := 1; i < len(args); i += 2 {
+			k := c.toArray(args[i])
+			across := k.rows == 1 && k.cols == a.cols && (k.cols > 1 || a.rows > 1)
+			if !across && (k.cols != 1 || k.rows != a.rows) || i > 1 && across != byCol {
+				return errv(sheet.ErrValue)
+			}
+			byCol = across
+			order, err := c.optInt(args, i+1, 1)
+			if err != nil {
+				return scalar(*err)
+			}
+			if order != 1 && order != -1 {
+				return errv(sheet.ErrValue)
+			}
+			keys = append(keys, sortKey{k.v, order < 0})
+		}
+		return sortArray(a, keys, byCol)
 	})
 	reg("UNIQUE", 1, 3, func(c *ctx, args []val) val {
 		a := c.toArray(args[0])
@@ -590,6 +597,36 @@ func init() {
 	})
 }
 
+type sortKey struct {
+	v    []sheet.Value
+	desc bool
+}
+
+// sortArray sorts the rows (or the columns) of a by keys.
+func sortArray(a *array, keys []sortKey, byCol bool) val {
+	rows, cols := span(0, a.rows), span(0, a.cols)
+	perm := rows
+	if byCol {
+		perm = cols
+	}
+	sort.SliceStable(perm, func(i, j int) bool {
+		for _, k := range keys {
+			x, y := k.v[perm[i]], k.v[perm[j]]
+			r := sortCompare(x, y)
+			if r == 0 {
+				continue
+			}
+			// Empty cells come last in either order.
+			if k.desc && x.Kind != sheet.Empty && y.Kind != sheet.Empty {
+				return r > 0
+			}
+			return r < 0
+		}
+		return false
+	})
+	return pick(a, rows, cols)
+}
+
 // sortCompare orders values for SORT: numbers, text, booleans, errors,
 // then empty cells.
 func sortCompare(a, b sheet.Value) int {
@@ -626,6 +663,11 @@ func walk(n Node, f func(Node)) {
 	f(n)
 	switch n := n.(type) {
 	case *callNode:
+		for _, a := range n.args {
+			walk(a, f)
+		}
+	case *applyNode:
+		walk(n.f, f)
 		for _, a := range n.args {
 			walk(a, f)
 		}
@@ -670,11 +712,24 @@ func solve(f func(float64) float64, guess float64) (float64, bool) {
 		}
 		x = nx
 	}
-	// Bisection between -0.99 and a large rate.
+	// Bisection between -0.9999 and a large rate.
 	lo, hi := -0.9999, 10.0
 	flo, fhi := f(lo), f(hi)
 	if math.IsNaN(flo) || math.IsNaN(fhi) || flo*fhi > 0 {
-		return 0, false
+		// There may be several roots: take the one nearest to the guess.
+		best := math.Inf(1)
+		at, ft := 0.0, math.NaN()
+		for i := 0; i <= 400; i++ {
+			x := math.Exp(math.Log(1e-4)+float64(i)/400*math.Log(1e7)) - 1
+			y := f(x)
+			if d := math.Abs(x - guess); ft*y <= 0 && d < best {
+				best, lo, hi, flo = d, at, x, ft
+			}
+			at, ft = x, y
+		}
+		if math.IsInf(best, 1) {
+			return 0, false
+		}
 	}
 	for i := 0; i < 200; i++ {
 		mid := (lo + hi) / 2

@@ -48,6 +48,7 @@ type palette struct {
 	headerSel  uint32 // the headers of the selection
 	selFill    uint32 // tint of the selected cells
 	selLine    uint32 // the border of the selection
+	spill      uint32 // the border of the cells an array formula fills
 	frozen     uint32 // the line below frozen rows
 }
 
@@ -58,7 +59,7 @@ var (
 		accent: 0x00C06700, accentText: 0x00FFFFFF, dialog: 0x00F0F0F0, field: 0x00FFFFFF,
 		page: 0x00FFFFFF, workspace: 0x00E6E6E6,
 		cell: 0x00FFFFFF, cellText: 0x00000000, grid: 0x00DADADA, header: 0x00F3F3F3, headerText: 0x00505050,
-		headerSel: 0x00D2E7D4, selFill: 0x00C6E2CA, selLine: 0x00407321, frozen: 0x00A0A0A0,
+		headerSel: 0x00D2E7D4, selFill: 0x00C6E2CA, selLine: 0x00407321, spill: 0x00D47800, frozen: 0x00A0A0A0,
 	}
 	darkPalette = palette{
 		bar: 0x00202020, barLine: 0x003A3A3A, text: 0x00FFFFFF, textDim: 0x00A0A0A0,
@@ -66,7 +67,7 @@ var (
 		accent: 0x00D47800, accentText: 0x00FFFFFF, dialog: 0x00202020, field: 0x002D2D2D,
 		page: 0x00383838, workspace: 0x00141414,
 		cell: 0x00262626, cellText: 0x00F0F0F0, grid: 0x00404040, header: 0x002B2B2B, headerText: 0x00C8C8C8,
-		headerSel: 0x00405A44, selFill: 0x00384A3A, selLine: 0x006FC77C, frozen: 0x00707070,
+		headerSel: 0x00405A44, selFill: 0x00384A3A, selLine: 0x006FC77C, spill: 0x00F0A860, frozen: 0x00707070,
 	}
 	darkMode bool
 	colors   palette

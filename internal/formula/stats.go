@@ -196,19 +196,17 @@ func (c *ctx) ifsMatch(pairs []val) ([][2]int, *sheet.Value) {
 		}
 		out = append(out, [2]int{r, col})
 	}
+	if first.kind == vRef && !emptyMatches {
+		r := clip(first.ref.sh, first.ref.r)
+		rows, cols = r.Rows(), r.Cols()
+	}
 	if first.kind == vRef && !emptyMatches && rows*cols > 4*first.ref.sh.Len()+64 {
-		for _, a := range first.ref.sh.Addrs() {
+		for _, a := range first.ref.sh.ShownAddrs() {
 			if first.ref.r.Contains(a) {
 				visit(a.Row-first.ref.r.From.Row, a.Col-first.ref.r.From.Col)
 			}
 		}
 		return out, nil
-	}
-	if first.kind == vRef {
-		r := clip(first.ref.sh, first.ref.r)
-		if !emptyMatches {
-			rows, cols = r.Rows(), r.Cols()
-		}
 	}
 	for r := 0; r < rows; r++ {
 		for col := 0; col < cols; col++ {
@@ -426,21 +424,21 @@ func init() {
 		})
 		return num(float64(total - filled))
 	})
-	reg("COUNTIF", 2, 2, func(c *ctx, args []val) val {
+	regLift("COUNTIF", 2, 2, argAt(1), func(c *ctx, args []val) val {
 		at, err := c.ifsMatch(args)
 		if err != nil {
 			return scalar(*err)
 		}
 		return num(float64(len(at)))
 	})
-	reg("COUNTIFS", 2, -1, func(c *ctx, args []val) val {
+	regLift("COUNTIFS", 2, -1, oddArgs, func(c *ctx, args []val) val {
 		at, err := c.ifsMatch(args)
 		if err != nil {
 			return scalar(*err)
 		}
 		return num(float64(len(at)))
 	})
-	reg("SUMIF", 2, 3, func(c *ctx, args []val) val {
+	regLift("SUMIF", 2, 3, argAt(1), func(c *ctx, args []val) val {
 		at, err := c.ifsMatch(args[:2])
 		if err != nil {
 			return scalar(*err)
@@ -454,7 +452,7 @@ func init() {
 		}
 		return numOK(sum(c.numbersAt(target, at)))
 	})
-	reg("SUMIFS", 3, -1, func(c *ctx, args []val) val {
+	regLift("SUMIFS", 3, -1, evenArgs, func(c *ctx, args []val) val {
 		at, err := c.ifsMatch(args[1:])
 		if err != nil {
 			return scalar(*err)
@@ -467,7 +465,7 @@ func init() {
 		}
 		return numOK(sum(c.numbersAt(args[0], at)))
 	})
-	reg("AVERAGEIF", 2, 3, func(c *ctx, args []val) val {
+	regLift("AVERAGEIF", 2, 3, argAt(1), func(c *ctx, args []val) val {
 		at, err := c.ifsMatch(args[:2])
 		if err != nil {
 			return scalar(*err)
@@ -482,7 +480,7 @@ func init() {
 		}
 		return numOK(mean(xs))
 	})
-	reg("AVERAGEIFS", 3, -1, func(c *ctx, args []val) val {
+	regLift("AVERAGEIFS", 3, -1, evenArgs, func(c *ctx, args []val) val {
 		at, err := c.ifsMatch(args[1:])
 		if err != nil {
 			return scalar(*err)
@@ -493,7 +491,7 @@ func init() {
 		}
 		return numOK(mean(xs))
 	})
-	reg("MAXIFS", 3, -1, func(c *ctx, args []val) val {
+	regLift("MAXIFS", 3, -1, evenArgs, func(c *ctx, args []val) val {
 		at, err := c.ifsMatch(args[1:])
 		if err != nil {
 			return scalar(*err)
@@ -504,7 +502,7 @@ func init() {
 		}
 		return num(slicesMax(xs))
 	})
-	reg("MINIFS", 3, -1, func(c *ctx, args []val) val {
+	regLift("MINIFS", 3, -1, evenArgs, func(c *ctx, args []val) val {
 		at, err := c.ifsMatch(args[1:])
 		if err != nil {
 			return scalar(*err)
@@ -627,8 +625,8 @@ func init() {
 			return num(s[int(k)-1])
 		}
 	}
-	reg("LARGE", 2, 2, kth(true))
-	reg("SMALL", 2, 2, kth(false))
+	regLift("LARGE", 2, 2, argAt(1), kth(true))
+	regLift("SMALL", 2, 2, argAt(1), kth(false))
 	pct := func(f func([]float64, float64) (float64, bool), quart bool) func(c *ctx, args []val) val {
 		return func(c *ctx, args []val) val {
 			xs, err := c.collect(args[:1], false)
@@ -653,12 +651,12 @@ func init() {
 			return num(r)
 		}
 	}
-	reg("PERCENTILE", 2, 2, pct(percentileInc, false))
-	reg("PERCENTILE.INC", 2, 2, pct(percentileInc, false))
-	reg("PERCENTILE.EXC", 2, 2, pct(percentileExc, false))
-	reg("QUARTILE", 2, 2, pct(percentileInc, true))
-	reg("QUARTILE.INC", 2, 2, pct(percentileInc, true))
-	reg("QUARTILE.EXC", 2, 2, func(c *ctx, args []val) val {
+	regLift("PERCENTILE", 2, 2, argAt(1), pct(percentileInc, false))
+	regLift("PERCENTILE.INC", 2, 2, argAt(1), pct(percentileInc, false))
+	regLift("PERCENTILE.EXC", 2, 2, argAt(1), pct(percentileExc, false))
+	regLift("QUARTILE", 2, 2, argAt(1), pct(percentileInc, true))
+	regLift("QUARTILE.INC", 2, 2, argAt(1), pct(percentileInc, true))
+	regLift("QUARTILE.EXC", 2, 2, argAt(1), func(c *ctx, args []val) val {
 		xs, err := c.collect(args[:1], false)
 		if err != nil {
 			return scalar(*err)
@@ -713,12 +711,12 @@ func init() {
 			return num(float64(better + 1))
 		}
 	}
-	reg("RANK", 2, 3, rank(false))
-	reg("RANK.EQ", 2, 3, rank(false))
-	reg("RANK.AVG", 2, 3, rank(true))
-	reg("PERCENTRANK", 2, 3, percentRank(false))
-	reg("PERCENTRANK.INC", 2, 3, percentRank(false))
-	reg("PERCENTRANK.EXC", 2, 3, percentRank(true))
+	regLift("RANK", 2, 3, argAt(0), rank(false))
+	regLift("RANK.EQ", 2, 3, argAt(0), rank(false))
+	regLift("RANK.AVG", 2, 3, argAt(0), rank(true))
+	regLift("PERCENTRANK", 2, 3, argAt(1), percentRank(false))
+	regLift("PERCENTRANK.INC", 2, 3, argAt(1), percentRank(false))
+	regLift("PERCENTRANK.EXC", 2, 3, argAt(1), percentRank(true))
 	reg("CORREL", 2, 2, func(c *ctx, args []val) val {
 		xs, ys, err := c.pairs(args[0], args[1])
 		if err != nil {

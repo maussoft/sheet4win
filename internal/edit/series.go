@@ -85,7 +85,7 @@ func (d *Doc) extend(si int, line, targets []sheet.Addr, step float64, dir int) 
 	s := d.WB.Sheets[si]
 	cells := make([]*sheet.Cell, len(line))
 	for i, a := range line {
-		cells[i] = s.Cell(a)
+		cells[i] = s.Shown(a)
 	}
 	// All numbers (no formulas): a linear trend.
 	nums := make([]float64, 0, len(cells))

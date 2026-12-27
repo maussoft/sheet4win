@@ -31,6 +31,7 @@ const (
 	tkLBrace
 	tkRBrace
 	tkSpace
+	tkTable // Sales[Price], see TableRef
 )
 
 // Token is a piece of a formula. Pos and End are byte offsets in the
@@ -41,11 +42,13 @@ type Token struct {
 	Text     string
 	Pos, End int
 	Ref      *RefToken // for tkRef
+	Table    *TableRef // for tkTable
 }
 
 // RefToken is a parsed reference.
 type RefToken struct {
 	Sheet string // empty: the formula's own sheet
+	Last  string // for Jan:Dec!A1, the last sheet
 	// Kind of reference.
 	Cols, Rows bool // whole columns (A:C) or whole rows (1:3)
 	From, To   sheet.Addr
@@ -59,7 +62,16 @@ type RefToken struct {
 func (r *RefToken) String() string {
 	var b strings.Builder
 	if r.Sheet != "" {
-		b.WriteString(QuoteSheet(r.Sheet))
+		first, last := QuoteSheet(r.Sheet), QuoteSheet(r.Last)
+		switch {
+		case r.Last == "":
+			b.WriteString(first)
+		case first[0] == '\'' || last[0] == '\'':
+			// The quotes go around both: 'Q1 sales:Q4 sales'!A1.
+			b.WriteString("'" + strings.ReplaceAll(r.Sheet+":"+r.Last, "'", "''") + "'")
+		default:
+			b.WriteString(first + ":" + last)
+		}
 		b.WriteByte('!')
 	}
 	if r.Invalid {
@@ -179,6 +191,12 @@ func Lex(src string) ([]Token, error) {
 				}
 			}
 			if !found {
+				// The # of A1#: the cells that A1 spills in.
+				if n := len(toks); n > 0 && toks[n-1].End == i && (toks[n-1].Type == tkRef || toks[n-1].Type == tkRParen || toks[n-1].Type == tkName || toks[n-1].Type == tkError) {
+					i++
+					toks = append(toks, Token{Type: tkOp, Text: "#", Pos: start, End: i})
+					continue
+				}
 				return nil, &SyntaxError{start, "unknown error code"}
 			}
 		case c == '\'':
@@ -210,6 +228,9 @@ func Lex(src string) ([]Token, error) {
 				return nil, &SyntaxError{i, "expected a reference"}
 			}
 			ref.Sheet = b.String()
+			if first, last, ok := strings.Cut(ref.Sheet, ":"); ok && first != "" && last != "" && !strings.ContainsAny(ref.Sheet, `[]\/`) {
+				ref.Sheet, ref.Last = first, last
+			}
 			i += n
 			toks = append(toks, Token{Type: tkRef, Text: src[start:i], Pos: start, End: i, Ref: ref})
 		case c >= '0' && c <= '9' || c == '.' && i+1 < len(src) && src[i+1] >= '0' && src[i+1] <= '9':
@@ -242,6 +263,14 @@ func Lex(src string) ([]Token, error) {
 			}
 			i += n
 			toks = append(toks, Token{Type: tkRef, Text: src[start:i], Pos: start, End: i, Ref: ref})
+		case c == '[':
+			// [@Price]: a column of the table the formula is in.
+			ref, n := lexTable(src[i:])
+			if ref == nil {
+				return nil, &SyntaxError{start, "unexpected ["}
+			}
+			i += n
+			toks = append(toks, Token{Type: tkTable, Text: src[start:i], Pos: start, End: i, Table: ref})
 		case c == '(':
 			i++
 			toks = append(toks, Token{Type: tkLParen, Text: "(", Pos: start, End: i})
@@ -260,7 +289,7 @@ func Lex(src string) ([]Token, error) {
 		case c == ';':
 			i++
 			toks = append(toks, Token{Type: tkSemicolon, Text: ";", Pos: start, End: i})
-		case strings.ContainsRune("+-*/^&%", rune(c)):
+		case strings.ContainsRune("+-*/^&%@", rune(c)):
 			i++
 			toks = append(toks, Token{Type: tkOp, Text: string(c), Pos: start, End: i})
 		case c == '=':
@@ -297,6 +326,35 @@ func Lex(src string) ([]Token, error) {
 				j += n
 			}
 			word := src[i:j]
+			if j < len(src) && src[j] == '[' {
+				ref, n := lexTable(src[j:])
+				if ref == nil {
+					return nil, &SyntaxError{j, "bad table reference"}
+				}
+				ref.Table = word
+				i = j + n
+				toks = append(toks, Token{Type: tkTable, Text: src[start:i], Pos: start, End: i, Table: ref})
+				continue
+			}
+			// Jan:Dec!A1: the same cells of several sheets.
+			if j < len(src) && src[j] == ':' {
+				k := j + 1
+				for k < len(src) {
+					r, n := utf8.DecodeRuneInString(src[k:])
+					if !isNameChar(r) {
+						break
+					}
+					k += n
+				}
+				if _, cell := sheet.ParseAddr(word); !cell && k > j+1 && k < len(src) && src[k] == '!' {
+					if ref, n := lexRef(src[k+1:]); ref != nil {
+						ref.Sheet, ref.Last = word, src[j+1:k]
+						i = k + 1 + n
+						toks = append(toks, Token{Type: tkRef, Text: src[start:i], Pos: start, End: i, Ref: ref})
+						continue
+					}
+				}
+			}
 			if j < len(src) && src[j] == '!' {
 				ref, n := lexRef(src[j+1:])
 				if ref == nil {

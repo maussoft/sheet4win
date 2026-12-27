@@ -37,6 +37,12 @@ func (d *Doc) Copy(si int, r sheet.Range, cut bool) *Clip {
 		for col := r.From.Col; col <= r.To.Col; col++ {
 			a := sheet.Addr{Row: row, Col: col}
 			line[col-r.From.Col] = copyCell(s.Cell(a))
+			if s.IsSpilled(a) {
+				// Its value, unless the formula is copied too.
+				if from, _ := s.SpillAt(a); !r.Contains(from.From) {
+					line[col-r.From.Col] = copyCell(s.Shown(a))
+				}
+			}
 			if col > r.From.Col {
 				b.WriteByte('\t')
 			}
@@ -111,6 +117,10 @@ func (d *Doc) move(si int, at sheet.Addr, cl *Clip) (sheet.Range, bool) {
 	d.begin("Move", true)
 	src := d.WB.Sheets[cl.Sheet]
 	dstSheet := d.WB.Sheets[si]
+	if !d.moveTables(src, dstSheet, cl.From, dr, dc) {
+		d.cur = nil
+		return sheet.Range{}, false
+	}
 	// Take the cells as they are now (the clip may be old).
 	cells := make([][]*sheet.Cell, rows)
 	for i := range rows {
@@ -138,6 +148,18 @@ func (d *Doc) move(si int, at sheet.Addr, cl *Clip) (sheet.Range, bool) {
 				}
 			}
 		}
+	}
+	if si == cl.Sheet {
+		own := src.Name
+		d.changeKept(src, keptChange{
+			formula: func(on, f string) string { return formula.Move(f, on, own, cl.From, dr, dc) },
+			area: func(r sheet.Range) (sheet.Range, bool) {
+				if cl.From.Contains(r.From) && cl.From.Contains(r.To) {
+					r.From.Row, r.From.Col, r.To.Row, r.To.Col = r.From.Row+dr, r.From.Col+dc, r.To.Row+dr, r.To.Col+dc
+				}
+				return r, true
+			},
+		})
 	}
 	for i := range rows {
 		for j := range cols {
@@ -171,7 +193,7 @@ func (d *Doc) PasteText(si int, sel sheet.Range, text string) (sheet.Range, bool
 			if a.Row >= sheet.MaxRows || a.Col >= sheet.MaxCols {
 				continue
 			}
-			p, err := d.ParseInput(f)
+			p, err := d.parseAt(si, a, f)
 			if err != nil {
 				p = Parsed{Value: sheet.Str(f)} // a broken formula is pasted as text
 			}

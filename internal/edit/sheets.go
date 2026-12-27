@@ -48,7 +48,38 @@ func (d *Doc) DuplicateSheet(i int) int {
 			cell.Formula = formula.RenameSheet(cell.Formula, s.Name, c.Name)
 		}
 	})
+	d.copyKept(c)
+	// The copies of its tables get names of their own, which the formulas
+	// on the copy use.
+	tables := c.Tables
+	c.Tables = nil
 	d.WB.Sheets = append(d.WB.Sheets[:i+1], append([]*sheet.Sheet{c}, d.WB.Sheets[i+1:]...)...)
+	names := map[string]string{}
+	for _, t := range tables {
+		old := t.Name
+		t.Name = d.tableName(old)
+		names[strings.ToLower(old)] = t.Name
+		c.Tables = append(c.Tables, t)
+		for j := range t.Columns {
+			t.Columns[j].Formula = formula.RenameSheet(t.Columns[j].Formula, s.Name, c.Name)
+		}
+	}
+	old := s.Name
+	d.onlyKept(c, func(src string) string {
+		return formula.RenameTables(formula.RenameSheet(src, old, c.Name), names)
+	})
+	if len(names) > 0 {
+		c.Each(func(_ sheet.Addr, cell *sheet.Cell) {
+			if cell.Formula != "" {
+				cell.Formula = formula.RenameTables(cell.Formula, names)
+			}
+		})
+		for _, t := range c.Tables {
+			for j := range t.Columns {
+				t.Columns[j].Formula = formula.RenameTables(t.Columns[j].Formula, names)
+			}
+		}
+	}
 	d.commit()
 	return i + 1
 }
@@ -64,7 +95,7 @@ func itoa(n int) string {
 var (
 	ErrSheetName = errors.New("a sheet name has 1 to 31 characters, none of : \\ / ? * [ ], and does not start or end with an apostrophe")
 	ErrSheetUsed = errors.New("there is already a sheet with this name")
-	ErrLastSheet = errors.New("a workbook must have at least one sheet")
+	ErrLastSheet = errors.New("a workbook must have at least one visible sheet")
 )
 
 // RenameSheet renames sheet i; formulas and names that refer to it follow.
@@ -84,16 +115,7 @@ func (d *Doc) RenameSheet(i int, name string) error {
 	}
 	d.begin("Rename sheet", true)
 	old := s.Name
-	for _, other := range d.WB.Sheets {
-		other.Each(func(_ sheet.Addr, c *sheet.Cell) {
-			if c.Formula != "" {
-				c.Formula = formula.RenameSheet(c.Formula, old, name)
-			}
-		})
-	}
-	for k, v := range d.WB.Names {
-		d.WB.Names[k] = formula.RenameSheet(v, old, name)
-	}
+	d.eachFormula(func(_, src string) string { return formula.RenameSheet(src, old, name) })
 	// Sheet-local names are stored as "Sheet!Name".
 	for k, v := range d.WB.Names {
 		if sh, n, ok := strings.Cut(k, "!"); ok && strings.EqualFold(sh, old) {
@@ -112,24 +134,58 @@ func (d *Doc) DeleteSheet(i int) error {
 	if s == nil {
 		return ErrSheet
 	}
-	if len(d.WB.Sheets) == 1 {
+	if s.State == sheet.Visible && d.visible() == 1 {
 		return ErrLastSheet
 	}
 	d.begin("Delete sheet", true)
-	d.WB.Sheets = append(d.WB.Sheets[:i], d.WB.Sheets[i+1:]...)
-	for _, other := range d.WB.Sheets {
-		other.Each(func(_ sheet.Addr, c *sheet.Cell) {
-			if c.Formula != "" {
-				c.Formula = formula.DeleteSheet(c.Formula, s.Name)
-			}
-		})
+	var names []string
+	for _, x := range d.WB.Sheets {
+		names = append(names, x.Name)
 	}
-	for k, v := range d.WB.Names {
+	d.WB.Sheets = append(d.WB.Sheets[:i], d.WB.Sheets[i+1:]...)
+	for k := range d.WB.Names {
 		if sh, _, ok := strings.Cut(k, "!"); ok && strings.EqualFold(sh, s.Name) {
 			delete(d.WB.Names, k)
-			continue
 		}
-		d.WB.Names[k] = formula.DeleteSheet(v, s.Name)
+	}
+	d.eachFormula(func(_, src string) string {
+		src = formula.DeleteSheet(src, s.Name, names)
+		for _, t := range s.Tables {
+			src = formula.DeleteTable(src, t.Name)
+		}
+		return src
+	})
+	d.commit()
+	return nil
+}
+
+// visible counts the sheets that are not hidden.
+func (d *Doc) visible() int {
+	n := 0
+	for _, s := range d.WB.Sheets {
+		if s.State == sheet.Visible {
+			n++
+		}
+	}
+	return n
+}
+
+// HideSheet hides sheet i, or shows it again. One sheet must stay visible.
+func (d *Doc) HideSheet(i int, hide bool) error {
+	s := d.Sheet(i)
+	if s == nil {
+		return ErrSheet
+	}
+	if hide == (s.State != sheet.Visible) {
+		return nil
+	}
+	if hide && d.visible() == 1 {
+		return ErrLastSheet
+	}
+	d.begin(map[bool]string{true: "Hide sheet", false: "Unhide sheet"}[hide], true)
+	s.State = sheet.Visible
+	if hide {
+		s.State = sheet.Hidden
 	}
 	d.commit()
 	return nil
@@ -184,11 +240,10 @@ func (d *Doc) Sort(si int, r sheet.Range, keys []SortKey, header bool) {
 		}
 	}
 	value := func(rw row, col int) sheet.Value {
-		j := col - r.From.Col
-		if j < 0 || j >= len(rw.cells) || rw.cells[j] == nil {
+		if col < r.From.Col || col > r.To.Col {
 			return sheet.Value{}
 		}
-		return rw.cells[j].Value
+		return s.Value(sheet.Addr{Row: rw.from, Col: col})
 	}
 	sort.SliceStable(rows, func(a, b int) bool {
 		for _, k := range keys {
@@ -278,7 +333,7 @@ func (d *Doc) Find(si int, start sheet.Addr, text string, o FindOptions) (sheet.
 	if s == nil || text == "" {
 		return sheet.Addr{}, false
 	}
-	addrs := s.Addrs()
+	addrs := s.ShownAddrs()
 	if len(addrs) == 0 {
 		return sheet.Addr{}, false
 	}
@@ -304,12 +359,12 @@ func (d *Doc) Find(si int, start sheet.Addr, text string, o FindOptions) (sheet.
 }
 
 func (d *Doc) haystack(si int, a sheet.Addr, o FindOptions) string {
-	c := d.WB.Sheets[si].Cell(a)
+	c := d.WB.Sheets[si].Shown(a)
 	if c == nil {
 		return ""
 	}
 	if o.Formulas && c.Formula != "" {
-		return "=" + c.Formula
+		return d.formulaText(c)
 	}
 	return d.Display(si, a).Text
 }
@@ -332,7 +387,7 @@ func (d *Doc) matches(si int, a sheet.Addr, text string, o FindOptions) bool {
 // typed) and returns whether the cell changed.
 func (d *Doc) Replace(si int, a sheet.Addr, text, with string, o FindOptions) bool {
 	o.Formulas = true
-	if !d.matches(si, a, text, o) {
+	if s := d.Sheet(si); s == nil || s.IsSpilled(a) || !d.matches(si, a, text, o) {
 		return false
 	}
 	in := d.EditText(si, a)
@@ -357,7 +412,7 @@ func (d *Doc) ReplaceAll(si int, text, with string, o FindOptions) int {
 	n := 0
 	d.begin("Replace all", false)
 	for _, a := range s.Addrs() {
-		if !d.matches(si, a, text, o) {
+		if s.IsSpilled(a) || !d.matches(si, a, text, o) {
 			continue
 		}
 		in := d.EditText(si, a)
@@ -365,7 +420,7 @@ func (d *Doc) ReplaceAll(si int, text, with string, o FindOptions) int {
 		if out == in {
 			continue
 		}
-		p, err := d.ParseInput(out)
+		p, err := d.parseAt(si, a, out)
 		if err != nil {
 			continue
 		}
