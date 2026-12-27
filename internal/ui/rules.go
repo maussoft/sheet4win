@@ -92,9 +92,10 @@ func (g *Grid) paintMarks(hdc uintptr, rows, cols []span) {
 			if x.size == 0 || y.size == 0 || r.Note(sheet.Addr{Row: y.i, Col: x.i}) == "" {
 				continue
 			}
-			right := x.pos + x.size - 1
+			box, _ := g.cellRect(sheet.Addr{Row: y.i, Col: x.i}, rows, cols)
+			right := box.Right - 1
 			for i := range px(6) {
-				line(hdc, right-px(6)+i, y.pos+i, right, y.pos+i, 0x0000FF)
+				line(hdc, right-px(6)+i, box.Top+i, right, box.Top+i, 0x0000FF)
 			}
 		}
 	}

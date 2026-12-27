@@ -200,6 +200,31 @@ func (g *Grid) rangeRect(r sheet.Range, rows, cols []span) (win.RECT, bool) {
 	return rc, found
 }
 
+// outside is the size of the rows or columns from..to that come before the
+// first and after the last one shown. It stops counting far off the screen.
+func outside(from, to int, spans []span, size func(int) int32) (before, after int32) {
+	first, last := -1, -1
+	for _, s := range spans {
+		if s.i >= from && s.i <= to {
+			if first < 0 {
+				first = s.i
+			}
+			last = s.i
+		}
+	}
+	if first < 0 {
+		return 0, 0
+	}
+	const far = 5000
+	for i := first - 1; i >= max(from, first-far); i-- {
+		before += size(i)
+	}
+	for i := last + 1; i <= min(to, last+far); i++ {
+		after += size(i)
+	}
+	return before, after
+}
+
 type hitKind int
 
 const (
@@ -1098,19 +1123,29 @@ func (g *Grid) paint() {
 		}
 	}
 	// Merged cells cover the grid lines inside them.
+	var merges []sheet.Range // the ones that show
 	for _, m := range s.Merges {
 		box, ok := g.rangeRect(m, rows, cols)
 		if !ok {
 			continue
 		}
+		merges = append(merges, m)
 		box.Right--
 		box.Bottom--
 		g.fillCell(hdc, m.From, box, true)
 	}
+	mergeAt := func(a sheet.Addr) (sheet.Range, bool) {
+		for _, m := range merges {
+			if m.Contains(a) {
+				return m, true
+			}
+		}
+		return sheet.Range{From: a, To: a}, false
+	}
 	g.tintSelection(hdc, rows, cols)
 	// Text.
 	procSetBkMode.Call(hdc, 1)
-	for ri, r := range rows {
+	for _, r := range rows {
 		if r.size == 0 {
 			continue
 		}
@@ -1123,26 +1158,36 @@ func (g *Grid) paint() {
 			if cell == nil || cell.Value.Kind == sheet.Empty {
 				continue
 			}
-			box := win.RECT{Left: c.pos, Top: r.pos, Right: c.pos + c.size - 1, Bottom: r.pos + r.size - 1}
-			merged := false
-			if m, ok := s.MergeAt(a); ok {
-				if m.From != a {
-					continue
-				}
-				if mb, ok := g.rangeRect(m, rows, cols); ok {
-					box = mb
-					box.Right--
-					box.Bottom--
-				}
-				merged = true
+			if _, ok := mergeAt(a); ok {
+				continue
 			}
-			g.paintText(hdc, si, a, cell, box, rows[ri:], cols[ci:], cols[:ci], merged)
+			box := win.RECT{Left: c.pos, Top: r.pos, Right: c.pos + c.size - 1, Bottom: r.pos + r.size - 1}
+			g.paintText(hdc, si, a, cell, box, cols[ci:], cols[:ci], false)
 		}
+	}
+	// The text of merged cells, also when their first cell is hidden or
+	// scrolled away.
+	for _, m := range merges {
+		cell := s.Shown(m.From)
+		shown, _ := g.rangeRect(m, rows, cols)
+		if cell == nil || cell.Value.Kind == sheet.Empty || shown.Right <= shown.Left || shown.Bottom <= shown.Top {
+			continue
+		}
+		box := shown
+		before, after := outside(m.From.Col, m.To.Col, cols, g.colW)
+		box.Left, box.Right = box.Left-before, box.Right+after-1
+		before, after = outside(m.From.Row, m.To.Row, rows, g.rowH)
+		box.Top, box.Bottom = box.Top-before, box.Bottom+after-1
+		procSaveDC.Call(hdc)
+		procIntersectClipRect.Call(hdc, uintptr(shown.Left), uintptr(shown.Top), uintptr(shown.Right-1), uintptr(shown.Bottom-1))
+		g.paintText(hdc, si, m.From, cell, box, nil, nil, true)
+		procRestoreDC.Call(hdc, ^uintptr(0))
 	}
 	// Borders.
 	for _, r := range rows {
 		for _, c := range cols {
-			cell := s.Cell(sheet.Addr{Row: r.i, Col: c.i})
+			a := sheet.Addr{Row: r.i, Col: c.i}
+			cell := s.Cell(a)
 			if cell == nil || cell.Style == 0 {
 				continue
 			}
@@ -1151,10 +1196,20 @@ func (g *Grid) paint() {
 				continue
 			}
 			x0, y0, x1, y1 := c.pos-1, r.pos-1, c.pos+c.size-1, r.pos+r.size-1
-			drawBorder(hdc, st.Top, x0, y0, x1, y0, true)
-			drawBorder(hdc, st.Bottom, x0, y1, x1, y1, true)
-			drawBorder(hdc, st.Left, x0, y0, x0, y1, false)
-			drawBorder(hdc, st.Right, x1, y0, x1, y1, false)
+			// Merged cells only have borders around them, not inside.
+			m, _ := mergeAt(a)
+			if a.Row == m.From.Row {
+				drawBorder(hdc, st.Top, x0, y0, x1, y0, true)
+			}
+			if a.Row == m.To.Row {
+				drawBorder(hdc, st.Bottom, x0, y1, x1, y1, true)
+			}
+			if a.Col == m.From.Col {
+				drawBorder(hdc, st.Left, x0, y0, x0, y1, false)
+			}
+			if a.Col == m.To.Col {
+				drawBorder(hdc, st.Right, x1, y0, x1, y1, false)
+			}
 		}
 	}
 	g.paintSelection(hdc, rows, cols)
@@ -1186,7 +1241,7 @@ func (g *Grid) paint() {
 // empty cells next to it (right for left-aligned text, left for
 // right-aligned, both ways when centered); numbers that do not fit show
 // as ####, or with fewer decimals in the General format.
-func (g *Grid) paintText(hdc uintptr, si int, a sheet.Addr, cell *sheet.Cell, box win.RECT, rows, after, before []span, merged bool) {
+func (g *Grid) paintText(hdc uintptr, si int, a sheet.Addr, cell *sheet.Cell, box win.RECT, after, before []span, merged bool) {
 	s := g.sheet()
 	wb := g.a.doc.WB
 	st, look := g.styleOf(a)
