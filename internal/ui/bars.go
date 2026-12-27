@@ -55,6 +55,25 @@ func newFormulaBar(a *App, parent ui.Parent) *FormulaBar {
 	on.WmSize(func(_ ui.WmSize) { fb.layout() })
 	on.WmEraseBkgnd(func(_ ui.WmEraseBkgnd) int { return 1 })
 	on.WmPaint(fb.paint)
+	// A click beside the text in a frame goes to its edit box.
+	on.WmLButtonDown(func(p ui.WmMouse) {
+		name, edit := fb.frames()
+		for _, f := range []struct {
+			box win.RECT
+			h   win.HWND
+		}{{name, fb.name}, {edit, fb.edit}} {
+			if inRect(f.box, p.Pos()) {
+				at := p.Pos()
+				fb.Hwnd().ClientToScreenPt(&at)
+				f.h.ScreenToClientPt(&at)
+				rc, _ := f.h.GetClientRect()
+				x := min(max(at.X, 0), max(rc.Right-1, 0))
+				y := max(rc.Bottom/2, 0)
+				f.h.SendMessage(co.WM_LBUTTONDOWN, 1, win.LPARAM(uint32(x)|uint32(y)<<16))
+				f.h.SendMessage(co.WM_LBUTTONUP, 0, win.LPARAM(uint32(x)|uint32(y)<<16))
+			}
+		}
+	})
 	on.WmCommand(barEditID, co.EN_CHANGE, func() {
 		if !fb.syncing {
 			a.editChanged(windowText(fb.edit), fb.edit)
@@ -75,13 +94,31 @@ func newFormulaBar(a *App, parent ui.Parent) *FormulaBar {
 func (fb *FormulaBar) Hwnd() win.HWND { return fb.ctl.Hwnd() }
 func (fb *FormulaBar) Height() int32  { return px(30) }
 
-func (fb *FormulaBar) layout() {
+// frames are the boxes drawn around the name box and the formula.
+func (fb *FormulaBar) frames() (name, edit win.RECT) {
 	rc, _ := fb.Hwnd().GetClientRect()
-	h := px(22)
+	h := px(26)
 	y := (rc.Bottom - h) / 2
-	fb.name.SetWindowPos(0, win.POINT{X: px(6), Y: y}, win.SIZE{Cx: px(96), Cy: h}, co.SWP_NOZORDER|co.SWP_NOACTIVATE)
-	x := px(6 + 96 + 40)
-	fb.edit.SetWindowPos(0, win.POINT{X: x, Y: y}, win.SIZE{Cx: max(rc.Right-x-px(6), 10), Cy: h}, co.SWP_NOZORDER|co.SWP_NOACTIVATE)
+	name = win.RECT{Left: px(3), Top: y, Right: px(104), Bottom: y + h}
+	left := px(139)
+	edit = win.RECT{Left: left, Top: y, Right: max(rc.Right-px(4), left+px(20)), Bottom: y + h}
+	return name, edit
+}
+
+// layout places the edit boxes in their frames. An edit box draws its text
+// at the top, so it is as high as one line and in the middle of the frame.
+func (fb *FormulaBar) layout() {
+	hdc, _, _ := procGetDC.Call(uintptr(fb.Hwnd()))
+	_, h := textSize(hdc, uiFont(0, 0), "Ag")
+	procReleaseDC.Call(uintptr(fb.Hwnd()), hdc)
+	place := func(e win.HWND, f win.RECT) {
+		pad := px(6)
+		e.SetWindowPos(0, win.POINT{X: f.Left + pad, Y: f.Top + (f.Bottom-f.Top-h)/2},
+			win.SIZE{Cx: f.Right - f.Left - 2*pad, Cy: h}, co.SWP_NOZORDER|co.SWP_NOACTIVATE)
+	}
+	name, edit := fb.frames()
+	place(fb.name, name)
+	place(fb.edit, edit)
 	invalidate(fb.Hwnd())
 }
 
@@ -132,15 +169,9 @@ func (fb *FormulaBar) paint() {
 	fillRect(hdc, &rc, colors.bar)
 	line(hdc, 0, rc.Bottom-1, rc.Right, rc.Bottom-1, colors.barLine)
 	// Frames around the edit boxes, and "fx" between them.
-	for _, e := range []win.HWND{fb.name, fb.edit} {
-		wr, _ := e.GetWindowRect()
-		tl := win.POINT{X: wr.Left, Y: wr.Top}
-		br := win.POINT{X: wr.Right, Y: wr.Bottom}
-		h.ScreenToClientPt(&tl)
-		h.ScreenToClientPt(&br)
-		box := win.RECT{Left: tl.X - px(3), Top: tl.Y - px(2), Right: br.X + px(2), Bottom: br.Y + px(2)}
-		roundRect(hdc, box, px(4), colors.field, colors.barLine)
-	}
+	name, edit := fb.frames()
+	roundRect(hdc, name, px(4), colors.field, colors.barLine)
+	roundRect(hdc, edit, px(4), colors.field, colors.barLine)
 	old, _, _ := procSelectObject.Call(hdc, uiFont(10, 0))
 	fx := win.RECT{Left: px(6 + 96 + 6), Top: 0, Right: px(6 + 96 + 36), Bottom: rc.Bottom}
 	drawText(hdc, "fx", fx, dtCenter|dtVCenter|dtSingleLine, colors.textDim)
