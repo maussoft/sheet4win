@@ -547,6 +547,7 @@ func (a *App) updateFormat() {
 	}
 	a.tb.SetSwatch(cmdTextColor, a.textColor)
 	a.tb.SetSwatch(cmdFillColor, a.fillColor)
+	a.updateBorderSwatch()
 	_, merged := a.sheet().MergeAt(a.grid.cur)
 	a.tb.SetChecked(cmdMerge, merged)
 	a.tb.SetChecked(cmdFreeze, a.sheet().FrozenRows > 0 || a.sheet().FrozenCols > 0)
@@ -898,7 +899,7 @@ func (a *App) command(id uint16) {
 		}
 		a.format("Fill color", func(s *sheet.Style) { s.Fill = c })
 	case cmdBorders:
-		a.borders(menuBorder + 1)
+		a.borders(menuBorder + 1 + borderAll)
 	case cmdAlignLeft, cmdAlignCenter, cmdAlignRight:
 		al := map[uint16]uint8{cmdAlignLeft: sheet.AlignLeft, cmdAlignCenter: sheet.AlignCenter, cmdAlignRight: sheet.AlignRight}[id]
 		if a.doc.WB.CellStyle(a.sheet(), g.active()).HAlign == al {
@@ -1572,8 +1573,23 @@ func sample(format string) string {
 	return strings.TrimSpace(numfmt.FormatNumber(1234.5, format, false).Text)
 }
 
-var borderNames = []string{"&All borders", "&Outside borders", "&Thick outside borders", "&Bottom border", "T&op border",
-	"&Left border", "&Right border", "Bottom &double border", "&No border"}
+// The items of the borders menu, by index in borderNames. The four sides
+// come first; they are checked when the active cell has them and switch
+// them on and off.
+const (
+	borderBottom = iota
+	borderTop
+	borderLeft
+	borderRight
+	borderNone
+	borderAll
+	borderOutside
+	borderThickOutside
+	borderBottomDouble
+)
+
+var borderNames = []string{"&Bottom border", "T&op border", "&Left border", "&Right border",
+	"&No border", "&All borders", "&Outside borders", "&Thick outside borders", "Bottom &double border"}
 
 // lineStyles are the line styles of the border pen, in the order of Excel's
 // list, with their names.
@@ -1590,42 +1606,115 @@ var lineStyles = []struct {
 
 func (a *App) borderMenu() win.HMENU {
 	m, _ := win.CreatePopupMenu()
+	sides := a.cellBorders()
 	for i, n := range borderNames {
-		appendMenu(m, mfString, uintptr(menuBorder+1+i), n)
+		flags := uintptr(mfString)
+		if i < len(sides) && sides[i].Line != sheet.BorderNone {
+			flags |= mfChecked
+		}
+		appendMenu(m, flags, uintptr(menuBorder+1+i), n)
+		if i == borderRight {
+			appendMenu(m, mfSeparator, 0, "")
+		}
 	}
 	appendMenu(m, mfSeparator, 0, "")
+	cur := a.borderLook()
 	colors, _ := win.CreatePopupMenu()
-	colorItems(colors, menuPen, a.pen.Color, "&Automatic")
+	colorItems(colors, menuPen, cur.Color, "&Automatic")
 	appendMenu(m, mfPopup, uintptr(colors), "Line &color")
 	styles, _ := win.CreatePopupMenu()
 	for _, ls := range lineStyles {
 		flags := uintptr(mfString)
-		if ls.line == a.pen.Line {
+		if ls.line == cur.Line {
 			flags |= mfChecked
 		}
 		id := menuLine + uint16(ls.line)
 		appendMenu(styles, flags, uintptr(id), ls.name)
-		setMenuBitmap(styles, id, lineBitmap(ls.line, int(px(48)), int(px(14)), ls.line == a.pen.Line))
+		setMenuBitmap(styles, id, lineBitmap(ls.line, int(px(48)), int(px(14)), ls.line == cur.Line))
 	}
 	appendMenu(m, mfPopup, uintptr(styles), "Line &style")
 	return m
 }
 
+// cellBorders are the bottom, top, left and right borders of the active
+// cell, or of the outside of its merge.
+func (a *App) cellBorders() [4]sheet.Border {
+	s, wb := a.sheet(), a.doc.WB
+	m, ok := s.MergeAt(a.grid.active())
+	if !ok {
+		m = sheet.Range{From: a.grid.active(), To: a.grid.active()}
+	}
+	return [4]sheet.Border{
+		wb.CellStyle(s, sheet.Addr{Row: m.To.Row, Col: m.From.Col}).Bottom,
+		wb.CellStyle(s, m.From).Top,
+		wb.CellStyle(s, m.From).Left,
+		wb.CellStyle(s, sheet.Addr{Row: m.From.Row, Col: m.To.Col}).Right,
+	}
+}
+
+// borderLook is the line style and colour that the border menus show: of
+// the first border of the active cell, or the pen when it has none.
+func (a *App) borderLook() sheet.Border {
+	for _, b := range a.cellBorders() {
+		if b.Line != sheet.BorderNone {
+			return b
+		}
+	}
+	return a.pen
+}
+
+// hasBorders tells whether the active cell has a border.
+func (a *App) hasBorders() bool {
+	for _, b := range a.cellBorders() {
+		if b.Line != sheet.BorderNone {
+			return true
+		}
+	}
+	return false
+}
+
+// updateBorderSwatch shows the colour of borderLook on the borders button;
+// none for the automatic colour of a cell without borders.
+func (a *App) updateBorderSwatch() {
+	b := a.borderLook()
+	c := uint32(noFill)
+	if v, ok := rgb(b.Color); ok {
+		c = v
+	} else if a.hasBorders() {
+		c = 0x000000
+	}
+	a.tb.SetSwatch(cmdBorders, c)
+}
+
 // setPen sets the border pen from a choice of its menus.
 func (a *App) setPen(r uint16) {
-	if r > menuLine && r < menuLine+uint16(sheet.BorderSlantDashDot)+1 {
-		a.pen.Line = uint8(r - menuLine)
+	cur := a.borderLook()
+	name, change := "", func(*sheet.Border) {}
+	if r > menuLine && r <= menuLine+uint16(sheet.BorderSlantDashDot) {
+		line := uint8(r - menuLine)
+		a.pen.Line = line
+		name, change = "Border style", func(b *sheet.Border) { b.Line = line }
+	} else {
+		initial, _ := rgb(cur.Color)
+		hex, ok := a.pickColor(r, menuPen, cur.Color, initial)
+		if !ok {
+			return
+		}
+		a.pen.Color = hex
+		name, change = "Border color", func(b *sheet.Border) { b.Color = hex }
+	}
+	if !a.hasBorders() {
+		a.updateBorderSwatch()
 		return
 	}
-	initial, _ := rgb(a.pen.Color)
-	if hex, ok := a.pickColor(r, menuPen, a.pen.Color, initial); ok {
-		a.pen.Color = hex
-		c := uint32(noFill)
-		if v, ok := rgb(hex); ok {
-			c = v
+	// The borders that the selection has get the new style or colour too.
+	a.format(name, func(s *sheet.Style) {
+		for _, b := range []*sheet.Border{&s.Left, &s.Right, &s.Top, &s.Bottom} {
+			if b.Line != sheet.BorderNone {
+				change(b)
+			}
 		}
-		a.tb.SetSwatch(cmdBorders, c)
-	}
+	})
 }
 
 // palette16 are the colours of the colour menus (COLORREF).
@@ -1793,6 +1882,9 @@ func (a *App) borders(r uint16) {
 	}
 	line := a.pen // the line of all presets but thick and double
 	kind := int(r - menuBorder - 1)
+	if kind <= borderRight && a.cellBorders()[kind].Line != sheet.BorderNone {
+		line = sheet.Border{} // a side that the active cell has goes off
+	}
 	a.doc.Format(a.si, sel, "Borders", func(s *sheet.Style) {})
 	// Each cell's borders depend on where it is in the range; Format
 	// changes all cells alike, so go cell by cell through edges.
@@ -1810,23 +1902,23 @@ func (a *App) borders(r uint16) {
 		set(col(sel.To.Col), func(s *sheet.Style) { s.Right = b })
 	}
 	switch kind {
-	case 0: // all
+	case borderAll:
 		set(sel, func(s *sheet.Style) { s.Top, s.Bottom, s.Left, s.Right = line, line, line, line })
-	case 1:
+	case borderOutside:
 		outside(line)
-	case 2:
+	case borderThickOutside:
 		outside(sheet.Border{Line: sheet.BorderThick, Color: a.pen.Color})
-	case 3:
+	case borderBottom:
 		set(row(sel.To.Row), func(s *sheet.Style) { s.Bottom = line })
-	case 4:
+	case borderTop:
 		set(row(sel.From.Row), func(s *sheet.Style) { s.Top = line })
-	case 5:
+	case borderLeft:
 		set(col(sel.From.Col), func(s *sheet.Style) { s.Left = line })
-	case 6:
+	case borderRight:
 		set(col(sel.To.Col), func(s *sheet.Style) { s.Right = line })
-	case 7:
+	case borderBottomDouble:
 		set(row(sel.To.Row), func(s *sheet.Style) { s.Bottom = sheet.Border{Line: sheet.BorderDouble, Color: a.pen.Color} })
-	case 8:
+	case borderNone:
 		set(sel, func(s *sheet.Style) {
 			s.Top, s.Bottom, s.Left, s.Right = sheet.Border{}, sheet.Border{}, sheet.Border{}, sheet.Border{}
 		})
