@@ -410,10 +410,10 @@ func readStyles(root *node, wb *sheet.Workbook, colors *colorCtx) []int {
 	for _, f := range root.child("fills").all("fill") {
 		fills = append(fills, fillColor(f, colors))
 	}
-	var borders [][4]sheet.Border
+	var borders []borderKey
 	for _, b := range root.child("borders").all("border") {
-		var out [4]sheet.Border
-		for i, side := range [][2]string{{"left", "start"}, {"right", "end"}, {"top", ""}, {"bottom", ""}} {
+		var out borderKey
+		for i, side := range [][2]string{{"left", "start"}, {"right", "end"}, {"top", ""}, {"bottom", ""}, {"diagonal", ""}} {
 			n := b.child(side[0])
 			if n == nil && side[1] != "" {
 				n = b.child(side[1])
@@ -425,7 +425,11 @@ func readStyles(root *node, wb *sheet.Workbook, colors *colorCtx) []int {
 			if line == sheet.BorderNone {
 				continue
 			}
-			out[i] = sheet.Border{Line: line, Color: normBlack(colors.color(n.child("color")))}
+			out.sides[i] = sheet.Border{Line: line, Color: normBlack(colors.color(n.child("color")))}
+		}
+		out.up, out.down = isTrue(b.attr("diagonalUp"), false), isTrue(b.attr("diagonalDown"), false)
+		if out.sides[4].Line == sheet.BorderNone || !out.up && !out.down {
+			out.sides[4], out.up, out.down = sheet.Border{}, false, false
 		}
 		borders = append(borders, out)
 	}
@@ -457,7 +461,8 @@ func readStyles(root *node, wb *sheet.Workbook, colors *colorCtx) []int {
 		}
 		if id, ok := atoi(xf.attr("borderId")); ok && id >= 0 && id < len(borders) {
 			b := borders[id]
-			st.Left, st.Right, st.Top, st.Bottom = b[0], b[1], b[2], b[3]
+			st.Left, st.Right, st.Top, st.Bottom, st.Diagonal = b.sides[0], b.sides[1], b.sides[2], b.sides[3], b.sides[4]
+			st.DiagonalUp, st.DiagonalDown = b.up, b.down
 		}
 		if a := xf.child("alignment"); a != nil {
 			st.HAlign = hAligns[a.attr("horizontal")]

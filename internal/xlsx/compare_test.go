@@ -128,7 +128,7 @@ func normStyle(s sheet.Style) sheet.Style {
 	if s.Color == "000000" {
 		s.Color = ""
 	}
-	for _, b := range []*sheet.Border{&s.Left, &s.Right, &s.Top, &s.Bottom} {
+	for _, b := range []*sheet.Border{&s.Left, &s.Right, &s.Top, &s.Bottom, &s.Diagonal} {
 		if b.Color == "000000" {
 			b.Color = ""
 		}

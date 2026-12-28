@@ -1248,7 +1248,17 @@ func (g *Grid) paint() {
 		g.paintText(hdc, si, m.From, cell, box, nil, nil, true)
 		procRestoreDC.Call(hdc, ^uintptr(0))
 	}
-	// Borders.
+	// Borders. Two cells side by side share an edge; both draw the stronger
+	// of their two lines on it, as Excel shows one line there.
+	styleAt := func(a sheet.Addr) sheet.Style {
+		if a.Row < 0 || a.Col < 0 {
+			return sheet.Style{}
+		}
+		if cell := s.Cell(a); cell != nil && cell.Style != 0 {
+			return wb.Style(cell.Style)
+		}
+		return sheet.Style{}
+	}
 	for _, r := range rows {
 		for _, c := range cols {
 			a := sheet.Addr{Row: r.i, Col: c.i}
@@ -1257,23 +1267,40 @@ func (g *Grid) paint() {
 				continue
 			}
 			st := wb.Style(cell.Style)
-			if st.Left.Line|st.Right.Line|st.Top.Line|st.Bottom.Line == 0 {
+			diagonal := st.Diagonal.Line != sheet.BorderNone && (st.DiagonalUp || st.DiagonalDown)
+			if st.Left.Line|st.Right.Line|st.Top.Line|st.Bottom.Line == 0 && !diagonal {
 				continue
 			}
 			x0, y0, x1, y1 := c.pos-1, r.pos-1, c.pos+c.size-1, r.pos+r.size-1
 			// Merged cells only have borders around them, not inside.
-			m, _ := mergeAt(a)
-			if a.Row == m.From.Row {
-				drawBorder(hdc, st.Top, x0, y0, x1, y0, true)
+			m, merged := mergeAt(a)
+			if a.Row == m.From.Row && st.Top.Line != sheet.BorderNone {
+				drawBorder(hdc, strongerBorder(st.Top, styleAt(sheet.Addr{Row: a.Row - 1, Col: a.Col}).Bottom), x0, y0, x1, y0, true)
 			}
-			if a.Row == m.To.Row {
-				drawBorder(hdc, st.Bottom, x0, y1, x1, y1, true)
+			if a.Row == m.To.Row && st.Bottom.Line != sheet.BorderNone {
+				drawBorder(hdc, strongerBorder(st.Bottom, styleAt(sheet.Addr{Row: a.Row + 1, Col: a.Col}).Top), x0, y1, x1, y1, true)
 			}
-			if a.Col == m.From.Col {
-				drawBorder(hdc, st.Left, x0, y0, x0, y1, false)
+			if a.Col == m.From.Col && st.Left.Line != sheet.BorderNone {
+				drawBorder(hdc, strongerBorder(st.Left, styleAt(sheet.Addr{Row: a.Row, Col: a.Col - 1}).Right), x0, y0, x0, y1, false)
 			}
-			if a.Col == m.To.Col {
-				drawBorder(hdc, st.Right, x1, y0, x1, y1, false)
+			if a.Col == m.To.Col && st.Right.Line != sheet.BorderNone {
+				drawBorder(hdc, strongerBorder(st.Right, styleAt(sheet.Addr{Row: a.Row, Col: a.Col + 1}).Left), x1, y0, x1, y1, false)
+			}
+			// The diagonals go from corner to corner of the cell, or of the
+			// merge, whose first cell has them.
+			if diagonal && a == m.From {
+				box := win.RECT{Left: x0, Top: y0, Right: x1, Bottom: y1}
+				if merged {
+					if mb, ok := g.rangeRect(m, rows, cols); ok {
+						box = win.RECT{Left: mb.Left - 1, Top: mb.Top - 1, Right: mb.Right - 1, Bottom: mb.Bottom - 1}
+					}
+				}
+				if st.DiagonalDown {
+					drawDiagonal(hdc, st.Diagonal, box.Left, box.Top, box.Right, box.Bottom)
+				}
+				if st.DiagonalUp {
+					drawDiagonal(hdc, st.Diagonal, box.Left, box.Bottom, box.Right, box.Top)
+				}
 			}
 		}
 	}
@@ -1502,6 +1529,65 @@ func fitGeneral(f float64, fits func(string) bool) string {
 		}
 	}
 	return sheet.FormatGeneral(f)
+}
+
+// borderWeight ranks the line styles for strongerBorder: heavier lines and
+// solid lines before dashed ones.
+var borderWeight = map[uint8]int{
+	sheet.BorderHair: 1, sheet.BorderDashDotDot: 2, sheet.BorderDashDot: 3, sheet.BorderDotted: 4,
+	sheet.BorderDashed: 5, sheet.BorderThin: 6, sheet.BorderMediumDashDotDot: 7, sheet.BorderSlantDashDot: 8,
+	sheet.BorderMediumDashDot: 9, sheet.BorderMediumDashed: 10, sheet.BorderMedium: 11, sheet.BorderDouble: 12,
+	sheet.BorderThick: 13,
+}
+
+// strongerBorder is the line that shows on an edge that two cells share: the
+// heavier one; a when they weigh the same.
+func strongerBorder(a, b sheet.Border) sheet.Border {
+	if borderWeight[b.Line] > borderWeight[a.Line] {
+		return b
+	}
+	return a
+}
+
+// drawDiagonal draws a diagonal line of a cell from (x0, y0) to (x1, y1).
+// GDI draws the dashes of thin lines only; thicker dashed lines are solid.
+func drawDiagonal(hdc uintptr, b sheet.Border, x0, y0, x1, y1 int32) {
+	c := uint32(0)
+	if v, ok := rgb(b.Color); ok {
+		c = v
+	} else if darkMode {
+		c = colors.cellText
+	}
+	if b.Line == sheet.BorderDouble {
+		diagonalLine(hdc, x0-1, y0, x1-1, y1, 1, 0, c)
+		diagonalLine(hdc, x0+1, y0, x1+1, y1, 1, 0, c)
+		return
+	}
+	width, dashes := linePattern(b.Line)
+	style := uintptr(0) // PS_SOLID
+	if width == 1 && dashes != nil {
+		switch len(dashes) {
+		case 2:
+			style = 1 // PS_DASH
+			if dashes[0] <= 2 {
+				style = 2 // PS_DOT
+			}
+		case 4:
+			style = 3 // PS_DASHDOT
+		default:
+			style = 4 // PS_DASHDOTDOT
+		}
+	}
+	diagonalLine(hdc, x0, y0, x1, y1, width, style, c)
+}
+
+func diagonalLine(hdc uintptr, x0, y0, x1, y1, width int32, style uintptr, c uint32) {
+	pen, _, _ := procCreatePen.Call(style, uintptr(width), uintptr(c))
+	old, _, _ := procSelectObject.Call(hdc, pen)
+	procMoveToEx.Call(hdc, uintptr(x0), uintptr(y0), 0)
+	procLineTo.Call(hdc, uintptr(x1), uintptr(y1))
+	procSelectObject.Call(hdc, old)
+	procDeleteObject.Call(pen)
 }
 
 func drawBorder(hdc uintptr, b sheet.Border, x0, y0, x1, y1 int32, horizontal bool) {

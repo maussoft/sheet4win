@@ -287,6 +287,8 @@ func TestStyleRoundTrip(t *testing.T) {
 		"hair":         {Bottom: b(7, "")},
 		"slantDashDot": {Bottom: b(13, "")},
 		"border color": {Top: b(1, "FF0000"), Left: b(2, "00FF00")},
+		"diagonal up":  {Diagonal: b(1, "FF0000"), DiagonalUp: true},
+		"diagonals":    {Diagonal: b(sheet.BorderDashed, ""), DiagonalUp: true, DiagonalDown: true},
 		"everything": {Font: "Georgia", Size: 9, Bold: true, Italic: true, Underline: true, Strike: true, Color: "123456",
 			Fill: "ABCDEF", HAlign: sheet.AlignRight, VAlign: sheet.VAlignTop, Wrap: true, Indent: 1, NumFmt: "#,##0.0",
 			Left: b(1, "111111"), Right: b(2, "222222"), Top: b(5, "333333"), Bottom: b(6, "444444")},

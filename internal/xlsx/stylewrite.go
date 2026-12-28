@@ -16,7 +16,12 @@ type fontKey struct {
 	color                           string
 }
 
-type borderKey [4]sheet.Border
+// borderKey is a border of styles.xml: the left, right, top, bottom and
+// diagonal lines, and which diagonals there are.
+type borderKey struct {
+	sides    [5]sheet.Border
+	up, down bool
+}
 
 var hAlignNames = []string{"general", "left", "center", "right", "fill", "justify"}
 var vAlignNames = []string{"bottom", "top", "center"}
@@ -62,13 +67,19 @@ func (w *writer) stylesXML() string {
 			}
 			x.fill = id
 		}
-		bk := borderKey{st.Left, st.Right, st.Top, st.Bottom}
-		for j := range bk {
-			if bk[j].Line == sheet.BorderNone || int(bk[j].Line) >= len(borderNames) {
-				bk[j] = sheet.Border{}
+		bk := borderKey{sides: [5]sheet.Border{st.Left, st.Right, st.Top, st.Bottom, st.Diagonal}, up: st.DiagonalUp, down: st.DiagonalDown}
+		if !bk.up && !bk.down {
+			bk.sides[4] = sheet.Border{}
+		}
+		for j := range bk.sides {
+			if bk.sides[j].Line == sheet.BorderNone || int(bk.sides[j].Line) >= len(borderNames) {
+				bk.sides[j] = sheet.Border{}
 			} else {
-				bk[j].Color = colorOrEmpty(bk[j].Color)
+				bk.sides[j].Color = colorOrEmpty(bk.sides[j].Color)
 			}
+		}
+		if bk.sides[4].Line == sheet.BorderNone {
+			bk.up, bk.down = false, false
 		}
 		if id, ok := borderIDs[bk]; ok {
 			x.border = id
@@ -137,21 +148,29 @@ func (w *writer) stylesXML() string {
 	b.WriteString(`</fills>`)
 	fmt.Fprintf(&b, `<borders count="%d">`, len(borders))
 	for _, bk := range borders {
-		b.WriteString(`<border>`)
-		for j, side := range []string{"left", "right", "top", "bottom"} {
-			if bk[j].Line == sheet.BorderNone {
+		b.WriteString(`<border`)
+		if bk.up {
+			b.WriteString(` diagonalUp="1"`)
+		}
+		if bk.down {
+			b.WriteString(` diagonalDown="1"`)
+		}
+		b.WriteString(`>`)
+		for j, side := range []string{"left", "right", "top", "bottom", "diagonal"} {
+			line := bk.sides[j]
+			if line.Line == sheet.BorderNone {
 				b.WriteString(`<` + side + `/>`)
 				continue
 			}
-			b.WriteString(`<` + side + ` style="` + borderNames[bk[j].Line] + `">`)
-			if bk[j].Color != "" {
-				b.WriteString(`<color rgb="FF` + bk[j].Color + `"/>`)
+			b.WriteString(`<` + side + ` style="` + borderNames[line.Line] + `">`)
+			if line.Color != "" {
+				b.WriteString(`<color rgb="FF` + line.Color + `"/>`)
 			} else {
 				b.WriteString(`<color indexed="64"/>`)
 			}
 			b.WriteString(`</` + side + `>`)
 		}
-		b.WriteString(`<diagonal/></border>`)
+		b.WriteString(`</border>`)
 	}
 	b.WriteString(`</borders>`)
 	b.WriteString(`<cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs>`)

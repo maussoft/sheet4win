@@ -62,6 +62,12 @@ type Style struct {
 	Right     Border
 	Top       Border
 	Bottom    Border
+	// Diagonal is the line of the diagonals, from the bottom-left to the
+	// top-right (up) and from the top-left to the bottom-right (down); as in
+	// Excel both have the same line.
+	Diagonal     Border
+	DiagonalUp   bool
+	DiagonalDown bool
 }
 
 // IsDefault tells whether s is the default style.
