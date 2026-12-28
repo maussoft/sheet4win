@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -136,7 +137,8 @@ const (
 const (
 	menuBase    = 0xA000
 	menuColor   = menuBase + 0x100 // + palette index; 0xFF is automatic
-	menuMore    = menuBase + 0x1FF
+	menuExtra   = menuBase + 0x110 // + index in App.extraColors
+	menuMore    = menuBase + 0x1FE
 	menuBorder  = menuBase + 0x200
 	menuNumFmt  = menuBase + 0x300
 	menuSum     = menuBase + 0x400
@@ -169,7 +171,8 @@ type App struct {
 	clipSeq uint32     // the clipboard sequence number after it
 
 	textColor, fillColor uint32
-	editSheet            int // the sheet of the cell being edited
+	extraColors          []uint32 // colours outside palette16, most recent first
+	editSheet            int      // the sheet of the cell being edited
 	updating             bool
 
 	rules      *rules.Rules // of rulesSheet, see rulesOf
@@ -187,7 +190,7 @@ type Options struct {
 
 // Run shows the main window and returns the exit code.
 func Run(version string, opts Options) int {
-	a := &App{version: version, demo: opts.Demo, textColor: 0x0000C0, fillColor: 0x00FFFF, views: map[*sheet.Sheet]view{}}
+	a := &App{version: version, demo: opts.Demo, fillColor: noFill, views: map[*sheet.Sheet]view{}}
 	a.cfg = config.Default()
 	if !a.demo {
 		a.cfgDir, _ = config.Dir()
@@ -535,6 +538,15 @@ func (a *App) updateFormat() {
 	a.tb.SetChecked(cmdAlignCenter, st.HAlign == sheet.AlignCenter)
 	a.tb.SetChecked(cmdAlignRight, st.HAlign == sheet.AlignRight)
 	a.tb.SetChecked(cmdWrap, st.Wrap)
+	a.textColor, a.fillColor = 0x000000, noFill
+	if c, ok := rgb(st.Color); ok {
+		a.textColor = c
+	}
+	if c, ok := rgb(st.Fill); ok {
+		a.fillColor = c
+	}
+	a.tb.SetSwatch(cmdTextColor, a.textColor)
+	a.tb.SetSwatch(cmdFillColor, a.fillColor)
 	_, merged := a.sheet().MergeAt(a.grid.cur)
 	a.tb.SetChecked(cmdMerge, merged)
 	a.tb.SetChecked(cmdFreeze, a.sheet().FrozenRows > 0 || a.sheet().FrozenCols > 0)
@@ -880,7 +892,10 @@ func (a *App) command(id uint16) {
 		c := hexColor(a.textColor)
 		a.format("Text color", func(s *sheet.Style) { s.Color = c })
 	case cmdFillColor:
-		c := hexColor(a.fillColor)
+		c := ""
+		if a.fillColor != noFill {
+			c = hexColor(a.fillColor)
+		}
 		a.format("Fill color", func(s *sheet.Style) { s.Fill = c })
 	case cmdBorders:
 		a.borders(menuBorder + 1)
@@ -1098,6 +1113,9 @@ func nextSize(size float64, grow bool) float64 {
 	}
 	return max(size-1, 1)
 }
+
+// noFill is the fill colour of a cell without a fill.
+const noFill = 0xFFFFFFFF
 
 // hexColor converts a COLORREF to RRGGBB.
 func hexColor(c uint32) string {
@@ -1580,15 +1598,51 @@ func (a *App) colorMenu(fill bool) win.HMENU {
 	if fill {
 		first = "&No fill"
 	}
-	appendMenu(m, mfString, menuColor+0xFF, first)
+	st := a.doc.WB.CellStyle(a.sheet(), a.grid.active())
+	cur := st.Color
+	if fill {
+		cur = st.Fill
+	}
+	checked := func(on bool) uintptr {
+		if on {
+			return mfString | mfChecked
+		}
+		return mfString
+	}
+	appendMenu(m, checked(cur == ""), menuColor+0xFF, first)
 	appendMenu(m, mfSeparator, 0, "")
 	for i, c := range palette16 {
-		appendMenu(m, mfString, uintptr(menuColor+i), paletteNames[i])
+		appendMenu(m, checked(hexColor(c) == strings.ToUpper(cur)), uintptr(menuColor+i), paletteNames[i])
 		setMenuBitmap(m, uint16(menuColor+i), swatchBitmap(c, int(px(14)), int(px(14)), 0x808080))
+	}
+	if c, ok := rgb(cur); ok {
+		a.addExtraColor(c)
+	}
+	for i, c := range a.extraColors {
+		if i == 0 {
+			appendMenu(m, mfSeparator, 0, "")
+		}
+		appendMenu(m, checked(hexColor(c) == strings.ToUpper(cur)), uintptr(menuExtra+i), "#"+hexColor(c))
+		setMenuBitmap(m, uint16(menuExtra+i), swatchBitmap(c, int(px(14)), int(px(14)), 0x808080))
 	}
 	appendMenu(m, mfSeparator, 0, "")
 	appendMenu(m, mfString, menuMore, "&More colors...")
 	return m
+}
+
+// addExtraColor puts a colour that is not in palette16 first in the list
+// of extra colours of the colour menus.
+func (a *App) addExtraColor(c uint32) {
+	if slices.Contains(palette16, c) {
+		return
+	}
+	if i := slices.Index(a.extraColors, c); i >= 0 {
+		a.extraColors = slices.Delete(a.extraColors, i, i+1)
+	}
+	a.extraColors = slices.Insert(a.extraColors, 0, c)
+	if len(a.extraColors) > 8 {
+		a.extraColors = a.extraColors[:8]
+	}
 }
 
 func setMenuBitmap(m win.HMENU, id uint16, bmp uintptr) {
@@ -1644,30 +1698,23 @@ func (a *App) chooseColor(r uint16, fill bool) {
 		initial := a.textColor
 		if fill {
 			initial = a.fillColor
+			if initial == noFill {
+				initial = 0xFFFFFF
+			}
 		}
 		c, ok := chooseColor(a.wnd.Hwnd(), initial)
 		if !ok {
 			return
 		}
 		hex = hexColor(c)
-		if fill {
-			a.fillColor = c
-		} else {
-			a.textColor = c
-		}
+		a.addExtraColor(c)
+	case r >= menuExtra && r < menuExtra+uint16(len(a.extraColors)):
+		hex = hexColor(a.extraColors[r-menuExtra])
 	case r >= menuColor && r < menuColor+uint16(len(palette16)):
-		c := palette16[r-menuColor]
-		hex = hexColor(c)
-		if fill {
-			a.fillColor = c
-		} else {
-			a.textColor = c
-		}
+		hex = hexColor(palette16[r-menuColor])
 	default:
 		return
 	}
-	a.tb.SetSwatch(cmdTextColor, a.textColor)
-	a.tb.SetSwatch(cmdFillColor, a.fillColor)
 	if fill {
 		a.format("Fill color", func(s *sheet.Style) { s.Fill = hex })
 	} else {

@@ -111,8 +111,8 @@ func glyph(id uint16, text, tip string) *rbItem {
 }
 
 func (tb *Toolbar) build() {
-	textColor := uint32(0x0000C0)
-	fillColor := uint32(0x00FFFF)
+	textColor := uint32(0x000000)
+	fillColor := uint32(noFill)
 	paste := small(cmdPaste, "clipboard_paste", "Paste (Ctrl+V)")
 	paste.split = true
 	tc := small(cmdTextColor, "text_color", "Text color")
@@ -573,7 +573,7 @@ func paintButton(hdc uintptr, it *rbItem, hot, pressed bool) {
 		} else {
 			drawIcon(hdc, it.icon, ix, iy, size, fg)
 		}
-		if it.swatch != nil {
+		if it.swatch != nil && *it.swatch != noFill {
 			bar := win.RECT{Left: ix + px(2), Top: iy + int32(size) - px(1), Right: ix + int32(size) - px(2), Bottom: iy + int32(size) + px(3)}
 			fillRect(hdc, &bar, *it.swatch)
 		}
