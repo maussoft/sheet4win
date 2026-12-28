@@ -137,7 +137,7 @@ const (
 const (
 	menuBase    = 0xA000
 	menuColor   = menuBase + 0x100 // + palette index; 0xFF is automatic
-	menuExtra   = menuBase + 0x110 // + index in App.extraColors
+	menuExtra   = menuBase + 0x110 // the colour of the cell, when not in palette16
 	menuMore    = menuBase + 0x1FE
 	menuBorder  = menuBase + 0x200
 	menuNumFmt  = menuBase + 0x300
@@ -171,8 +171,7 @@ type App struct {
 	clipSeq uint32     // the clipboard sequence number after it
 
 	textColor, fillColor uint32
-	extraColors          []uint32 // colours outside palette16, most recent first
-	editSheet            int      // the sheet of the cell being edited
+	editSheet            int // the sheet of the cell being edited
 	updating             bool
 
 	rules      *rules.Rules // of rulesSheet, see rulesOf
@@ -1611,38 +1610,23 @@ func (a *App) colorMenu(fill bool) win.HMENU {
 	}
 	appendMenu(m, checked(cur == ""), menuColor+0xFF, first)
 	appendMenu(m, mfSeparator, 0, "")
+	swatch := func(id uint16, c uint32, on bool) {
+		setMenuBitmap(m, id, swatchBitmap(c, int(px(14)), int(px(14)), 0x808080, on))
+	}
+	cc, has := rgb(cur)
 	for i, c := range palette16 {
-		appendMenu(m, checked(hexColor(c) == strings.ToUpper(cur)), uintptr(menuColor+i), paletteNames[i])
-		setMenuBitmap(m, uint16(menuColor+i), swatchBitmap(c, int(px(14)), int(px(14)), 0x808080))
+		on := has && c == cc
+		appendMenu(m, checked(on), uintptr(menuColor+i), paletteNames[i])
+		swatch(uint16(menuColor+i), c, on)
 	}
-	if c, ok := rgb(cur); ok {
-		a.addExtraColor(c)
-	}
-	for i, c := range a.extraColors {
-		if i == 0 {
-			appendMenu(m, mfSeparator, 0, "")
-		}
-		appendMenu(m, checked(hexColor(c) == strings.ToUpper(cur)), uintptr(menuExtra+i), "#"+hexColor(c))
-		setMenuBitmap(m, uint16(menuExtra+i), swatchBitmap(c, int(px(14)), int(px(14)), 0x808080))
+	if has && !slices.Contains(palette16, cc) {
+		appendMenu(m, mfSeparator, 0, "")
+		appendMenu(m, checked(true), menuExtra, "#"+hexColor(cc))
+		swatch(menuExtra, cc, true)
 	}
 	appendMenu(m, mfSeparator, 0, "")
 	appendMenu(m, mfString, menuMore, "&More colors...")
 	return m
-}
-
-// addExtraColor puts a colour that is not in palette16 first in the list
-// of extra colours of the colour menus.
-func (a *App) addExtraColor(c uint32) {
-	if slices.Contains(palette16, c) {
-		return
-	}
-	if i := slices.Index(a.extraColors, c); i >= 0 {
-		a.extraColors = slices.Delete(a.extraColors, i, i+1)
-	}
-	a.extraColors = slices.Insert(a.extraColors, 0, c)
-	if len(a.extraColors) > 8 {
-		a.extraColors = a.extraColors[:8]
-	}
 }
 
 func setMenuBitmap(m win.HMENU, id uint16, bmp uintptr) {
@@ -1707,9 +1691,11 @@ func (a *App) chooseColor(r uint16, fill bool) {
 			return
 		}
 		hex = hexColor(c)
-		a.addExtraColor(c)
-	case r >= menuExtra && r < menuExtra+uint16(len(a.extraColors)):
-		hex = hexColor(a.extraColors[r-menuExtra])
+	case r == menuExtra: // the colour of the active cell
+		hex = hexColor(a.textColor)
+		if fill {
+			hex = hexColor(a.fillColor)
+		}
 	case r >= menuColor && r < menuColor+uint16(len(palette16)):
 		hex = hexColor(palette16[r-menuColor])
 	default:

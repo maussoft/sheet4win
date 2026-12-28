@@ -215,8 +215,10 @@ func trackLeave(h win.HWND) {
 
 func colorref(r, g, b uint8) uint32 { return uint32(r) | uint32(g)<<8 | uint32(b)<<16 }
 
-// swatchBitmap makes a small bitmap of a colour for a menu item.
-func swatchBitmap(c uint32, w, h int, border uint32) uintptr {
+// swatchBitmap makes a small bitmap of a colour for a menu item. A selected
+// swatch has a black and a white ring, as the check mark of a menu item with
+// a bitmap is not shown.
+func swatchBitmap(c uint32, w, h int, border uint32, selected bool) uintptr {
 	bmp, pix := newDIB(w, h)
 	if bmp == 0 {
 		return 0
@@ -224,7 +226,13 @@ func swatchBitmap(c uint32, w, h int, border uint32) uintptr {
 	for y := 0; y < h; y++ {
 		for x := 0; x < w; x++ {
 			v := c
-			if x == 0 || y == 0 || x == w-1 || y == h-1 {
+			edge := min(x, y, w-1-x, h-1-y) // 0 is the outer ring
+			switch {
+			case selected && edge < 2:
+				v = 0x000000
+			case selected && edge == 2:
+				v = 0xFFFFFF
+			case !selected && edge == 0:
 				v = border
 			}
 			i := (y*w + x) * 4
