@@ -28,10 +28,12 @@ type Grid struct {
 	ctl *ui.Control
 	a   *App
 
-	top, left int        // the first scrolled row and column (frozen ones come before)
-	zoom      float64    // 1 is 100%
-	cur, ext  sheet.Addr // cur may be any cell of a merge, see active
-	kept      keptSel
+	top, left              int // the first scrolled row and column (frozen ones come before)
+	frozenOf               int // the index of the sheet that frozenRows and frozenCols were seen on
+	frozenRows, frozenCols int
+	zoom                   float64    // 1 is 100%
+	cur, ext               sheet.Addr // cur may be any cell of a merge, see active
+	kept                   keptSel
 
 	drag     dragKind
 	dragAt   int     // the header being resized
@@ -455,6 +457,13 @@ func (g *Grid) Reset() {
 
 func (g *Grid) fixScroll() {
 	s := g.sheet()
+	// When panes are unfrozen (also by undo), show the sheet from the
+	// top-left again, as Excel does; else the rows and columns that were
+	// frozen would be scrolled out of view.
+	if g.a.si == g.frozenOf && (s.FrozenRows < g.frozenRows || s.FrozenCols < g.frozenCols) {
+		g.top, g.left = 0, 0
+	}
+	g.frozenOf, g.frozenRows, g.frozenCols = g.a.si, s.FrozenRows, s.FrozenCols
 	g.top = min(max(g.top, s.FrozenRows), sheet.MaxRows-1)
 	g.left = min(max(g.left, s.FrozenCols), sheet.MaxCols-1)
 }
