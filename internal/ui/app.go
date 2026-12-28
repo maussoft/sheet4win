@@ -1584,7 +1584,7 @@ const (
 	borderRight
 	borderDiagDown
 	borderDiagUp
-	borderNone
+	borderClear
 	borderAll
 	borderOutside
 	borderThickOutside
@@ -1592,7 +1592,7 @@ const (
 )
 
 var borderNames = []string{"&Bottom border", "T&op border", "&Left border", "&Right border",
-	"Diagonal do&wn border", "Diagonal &up border", "&No border", "&All borders", "&Outside borders", "&Thick outside borders", "Bottom &double border"}
+	"Diagonal do&wn border", "Diagonal &up border", "Cl&ear borders", "Add &all borders", "Add outs&ide borders", "Add &thick outside borders", "Add bottom &double border"}
 
 // lineStyles are the line styles of the border pen, in the order of Excel's
 // list, with their names.
@@ -1980,7 +1980,7 @@ func (a *App) borders(r uint16) {
 				s.Diagonal = line
 			}
 		})
-	case borderNone:
+	case borderClear:
 		set(sel, func(s *sheet.Style) {
 			s.Top, s.Bottom, s.Left, s.Right = sheet.Border{}, sheet.Border{}, sheet.Border{}, sheet.Border{}
 			s.Diagonal, s.DiagonalUp, s.DiagonalDown = sheet.Border{}, false, false
