@@ -8,6 +8,7 @@ import (
 	"unsafe"
 
 	"github.com/maussoft/sheet4win/internal/icons"
+	"github.com/maussoft/sheet4win/internal/sheet"
 	"github.com/rodrigocfd/windigo/win"
 )
 
@@ -214,6 +215,107 @@ func trackLeave(h win.HWND) {
 }
 
 func colorref(r, g, b uint8) uint32 { return uint32(r) | uint32(g)<<8 | uint32(b)<<16 }
+
+// linePattern is how a border line style is drawn: its width in pixels and
+// the lengths of its dashes and the gaps between them, nil when solid.
+// Double lines are drawn on their own.
+func linePattern(line uint8) (width int32, dashes []int32) {
+	switch line {
+	case sheet.BorderMedium:
+		return 2, nil
+	case sheet.BorderThick:
+		return 3, nil
+	case sheet.BorderHair:
+		return 1, []int32{1, 1}
+	case sheet.BorderDotted:
+		return 1, []int32{2, 2}
+	case sheet.BorderDashed:
+		return 1, []int32{4, 2}
+	case sheet.BorderDashDot:
+		return 1, []int32{8, 3, 3, 3}
+	case sheet.BorderDashDotDot:
+		return 1, []int32{8, 3, 3, 3, 3, 3}
+	case sheet.BorderMediumDashed:
+		return 2, []int32{8, 3}
+	case sheet.BorderMediumDashDot:
+		return 2, []int32{8, 3, 3, 3}
+	case sheet.BorderMediumDashDotDot:
+		return 2, []int32{8, 3, 3, 3, 3, 3}
+	case sheet.BorderSlantDashDot:
+		return 2, []int32{10, 1, 5, 1}
+	}
+	return 1, nil
+}
+
+// lineBitmap makes a picture of a border line style for a menu item: a
+// black line on white with a gray frame, black when selected (as the check
+// mark of a menu item with a bitmap is not shown).
+func lineBitmap(line uint8, w, h int, selected bool) uintptr {
+	bmp, pix := newDIB(w, h)
+	if bmp == 0 {
+		return 0
+	}
+	put := func(x, y int, v byte) {
+		if x >= 0 && y >= 0 && x < w && y < h {
+			i := (y*w + x) * 4
+			pix[i], pix[i+1], pix[i+2], pix[i+3] = v, v, v, 0xFF
+		}
+	}
+	set := func(x, y int) { put(x, y, 0) }
+	frame := byte(0x80)
+	if selected {
+		frame = 0
+	}
+	for y := 0; y < h; y++ {
+		for x := 0; x < w; x++ {
+			if x == 0 || y == 0 || x == w-1 || y == h-1 {
+				put(x, y, frame)
+			} else {
+				put(x, y, 0xFF)
+			}
+		}
+	}
+	mid := h / 2
+	if line == sheet.BorderDouble {
+		for x := 4; x < w-4; x++ {
+			set(x, mid-1)
+			set(x, mid+1)
+		}
+	} else {
+		width, dashes := linePattern(line)
+		for x := 4; x < w-4; x++ {
+			on := true
+			if dashes != nil {
+				period := int32(0)
+				for _, d := range dashes {
+					period += d
+				}
+				at := int32(x-4) % period
+				for i, d := range dashes {
+					if at < d {
+						on = i%2 == 0
+						break
+					}
+					at -= d
+				}
+			}
+			for y := mid - int(width)/2; on && y < mid-int(width)/2+int(width); y++ {
+				set(x, y)
+			}
+		}
+	}
+	if selected { // a frame of two pixels
+		for x := 1; x < w-1; x++ {
+			set(x, 1)
+			set(x, h-2)
+		}
+		for y := 1; y < h-1; y++ {
+			set(1, y)
+			set(w-2, y)
+		}
+	}
+	return bmp
+}
 
 // swatchBitmap makes a small bitmap of a colour for a menu item. A selected
 // swatch has a black and a white ring, as the check mark of a menu item with

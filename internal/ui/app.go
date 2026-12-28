@@ -136,10 +136,10 @@ const (
 // Menu item IDs for the dropdown menus, which return their choice.
 const (
 	menuBase    = 0xA000
-	menuColor   = menuBase + 0x100 // + palette index; 0xFF is automatic
-	menuExtra   = menuBase + 0x110 // the colour of the cell, when not in palette16
-	menuMore    = menuBase + 0x1FE
-	menuBorder  = menuBase + 0x200
+	menuColor   = menuBase + 0x100  // the text and fill colours, see colorItems
+	menuBorder  = menuBase + 0x200  // + 1 + index in borderNames
+	menuPen     = menuBorder + 0x40 // the colours of the border pen, see colorItems
+	menuLine    = menuBorder + 0x80 // + the line style of the border pen
 	menuNumFmt  = menuBase + 0x300
 	menuSum     = menuBase + 0x400
 	menuZoom    = menuBase + 0x500
@@ -171,7 +171,8 @@ type App struct {
 	clipSeq uint32     // the clipboard sequence number after it
 
 	textColor, fillColor uint32
-	editSheet            int // the sheet of the cell being edited
+	pen                  sheet.Border // the line style and colour of the borders that are set
+	editSheet            int          // the sheet of the cell being edited
 	updating             bool
 
 	rules      *rules.Rules // of rulesSheet, see rulesOf
@@ -189,7 +190,7 @@ type Options struct {
 
 // Run shows the main window and returns the exit code.
 func Run(version string, opts Options) int {
-	a := &App{version: version, demo: opts.Demo, fillColor: noFill, views: map[*sheet.Sheet]view{}}
+	a := &App{version: version, demo: opts.Demo, fillColor: noFill, pen: sheet.Border{Line: sheet.BorderThin}, views: map[*sheet.Sheet]view{}}
 	a.cfg = config.Default()
 	if !a.demo {
 		a.cfgDir, _ = config.Dir()
@@ -1574,12 +1575,57 @@ func sample(format string) string {
 var borderNames = []string{"&All borders", "&Outside borders", "&Thick outside borders", "&Bottom border", "T&op border",
 	"&Left border", "&Right border", "Bottom &double border", "&No border"}
 
+// lineStyles are the line styles of the border pen, in the order of Excel's
+// list, with their names.
+var lineStyles = []struct {
+	line uint8
+	name string
+}{
+	{sheet.BorderHair, "Hair"}, {sheet.BorderDotted, "Dotted"}, {sheet.BorderDashDotDot, "Dash dot dot"},
+	{sheet.BorderDashDot, "Dash dot"}, {sheet.BorderDashed, "Dashed"}, {sheet.BorderThin, "Thin"},
+	{sheet.BorderMediumDashDotDot, "Medium dash dot dot"}, {sheet.BorderSlantDashDot, "Slanted dash dot"},
+	{sheet.BorderMediumDashDot, "Medium dash dot"}, {sheet.BorderMediumDashed, "Medium dashed"},
+	{sheet.BorderMedium, "Medium"}, {sheet.BorderThick, "Thick"}, {sheet.BorderDouble, "Double"},
+}
+
 func (a *App) borderMenu() win.HMENU {
 	m, _ := win.CreatePopupMenu()
 	for i, n := range borderNames {
 		appendMenu(m, mfString, uintptr(menuBorder+1+i), n)
 	}
+	appendMenu(m, mfSeparator, 0, "")
+	colors, _ := win.CreatePopupMenu()
+	colorItems(colors, menuPen, a.pen.Color, "&Automatic")
+	appendMenu(m, mfPopup, uintptr(colors), "Line &color")
+	styles, _ := win.CreatePopupMenu()
+	for _, ls := range lineStyles {
+		flags := uintptr(mfString)
+		if ls.line == a.pen.Line {
+			flags |= mfChecked
+		}
+		id := menuLine + uint16(ls.line)
+		appendMenu(styles, flags, uintptr(id), ls.name)
+		setMenuBitmap(styles, id, lineBitmap(ls.line, int(px(48)), int(px(14)), ls.line == a.pen.Line))
+	}
+	appendMenu(m, mfPopup, uintptr(styles), "Line &style")
 	return m
+}
+
+// setPen sets the border pen from a choice of its menus.
+func (a *App) setPen(r uint16) {
+	if r > menuLine && r < menuLine+uint16(sheet.BorderSlantDashDot)+1 {
+		a.pen.Line = uint8(r - menuLine)
+		return
+	}
+	initial, _ := rgb(a.pen.Color)
+	if hex, ok := a.pickColor(r, menuPen, a.pen.Color, initial); ok {
+		a.pen.Color = hex
+		c := uint32(noFill)
+		if v, ok := rgb(hex); ok {
+			c = v
+		}
+		a.tb.SetSwatch(cmdBorders, c)
+	}
 }
 
 // palette16 are the colours of the colour menus (COLORREF).
@@ -1593,22 +1639,27 @@ var paletteNames = []string{"Black", "Gray", "Silver", "White", "Dark red", "Red
 
 func (a *App) colorMenu(fill bool) win.HMENU {
 	m, _ := win.CreatePopupMenu()
-	first := "&Automatic"
-	if fill {
-		first = "&No fill"
-	}
 	st := a.doc.WB.CellStyle(a.sheet(), a.grid.active())
-	cur := st.Color
 	if fill {
-		cur = st.Fill
+		colorItems(m, menuColor, st.Fill, "&No fill")
+	} else {
+		colorItems(m, menuColor, st.Color, "&Automatic")
 	}
+	return m
+}
+
+// colorItems fills a colour menu whose item IDs start at base: base+i is
+// palette16[i], then come the IDs of colorAuto, colorCur and colorMore. cur
+// is the colour now (RRGGBB), which is marked; "" is automatic, first is
+// the name of that item.
+func colorItems(m win.HMENU, base uint16, cur, first string) {
 	checked := func(on bool) uintptr {
 		if on {
 			return mfString | mfChecked
 		}
 		return mfString
 	}
-	appendMenu(m, checked(cur == ""), menuColor+0xFF, first)
+	appendMenu(m, checked(cur == ""), uintptr(base+colorAuto), first)
 	appendMenu(m, mfSeparator, 0, "")
 	swatch := func(id uint16, c uint32, on bool) {
 		setMenuBitmap(m, id, swatchBitmap(c, int(px(14)), int(px(14)), 0x808080, on))
@@ -1616,17 +1667,44 @@ func (a *App) colorMenu(fill bool) win.HMENU {
 	cc, has := rgb(cur)
 	for i, c := range palette16 {
 		on := has && c == cc
-		appendMenu(m, checked(on), uintptr(menuColor+i), paletteNames[i])
-		swatch(uint16(menuColor+i), c, on)
+		appendMenu(m, checked(on), uintptr(base+uint16(i)), paletteNames[i])
+		swatch(base+uint16(i), c, on)
 	}
 	if has && !slices.Contains(palette16, cc) {
 		appendMenu(m, mfSeparator, 0, "")
-		appendMenu(m, checked(true), menuExtra, "#"+hexColor(cc))
-		swatch(menuExtra, cc, true)
+		appendMenu(m, checked(true), uintptr(base+colorCur), "#"+hexColor(cc))
+		swatch(base+colorCur, cc, true)
 	}
 	appendMenu(m, mfSeparator, 0, "")
-	appendMenu(m, mfString, menuMore, "&More colors...")
-	return m
+	appendMenu(m, mfString, uintptr(base+colorMore), "&More colors...")
+}
+
+// The IDs of a colour menu after its palette, added to its base.
+const (
+	colorCur  = 0x10 // the colour now, when it is not in palette16
+	colorMore = 0x1E
+	colorAuto = 0x1F
+)
+
+// pickColor is the colour (RRGGBB) of choice r of a colour menu with IDs from
+// base; cur is the colour now and initial the one "More colors..." starts
+// with. False when r is not of the menu or the dialog is cancelled.
+func (a *App) pickColor(r, base uint16, cur string, initial uint32) (string, bool) {
+	switch {
+	case r == base+colorAuto:
+		return "", true
+	case r == base+colorCur:
+		return cur, true
+	case r == base+colorMore:
+		c, ok := chooseColor(a.wnd.Hwnd(), initial)
+		if !ok {
+			return "", false
+		}
+		return hexColor(c), true
+	case r >= base && r < base+uint16(len(palette16)):
+		return hexColor(palette16[r-base]), true
+	}
+	return "", false
 }
 
 func setMenuBitmap(m win.HMENU, id uint16, bmp uintptr) {
@@ -1668,42 +1746,24 @@ func (a *App) dropdown(id uint16, at win.POINT) {
 	case r == 0:
 	case id == cmdTextColor || id == cmdFillColor:
 		a.chooseColor(r, id == cmdFillColor)
+	case id == cmdBorders && r >= menuPen:
+		a.setPen(r)
 	default:
 		a.choose(r)
 	}
 }
 
 func (a *App) chooseColor(r uint16, fill bool) {
-	var hex string
-	switch {
-	case r == menuColor+0xFF:
-		hex = ""
-	case r == menuMore:
-		initial := a.textColor
-		if fill {
-			initial = a.fillColor
-			if initial == noFill {
-				initial = 0xFFFFFF
-			}
-		}
-		c, ok := chooseColor(a.wnd.Hwnd(), initial)
-		if !ok {
-			return
-		}
-		hex = hexColor(c)
-	case r == menuExtra: // the colour of the active cell
-		hex = hexColor(a.textColor)
-		if fill {
-			hex = hexColor(a.fillColor)
-		}
-	case r >= menuColor && r < menuColor+uint16(len(palette16)):
-		hex = hexColor(palette16[r-menuColor])
-	default:
-		return
-	}
+	st := a.doc.WB.CellStyle(a.sheet(), a.grid.active())
 	if fill {
-		a.format("Fill color", func(s *sheet.Style) { s.Fill = hex })
-	} else {
+		initial := a.fillColor
+		if initial == noFill {
+			initial = 0xFFFFFF
+		}
+		if hex, ok := a.pickColor(r, menuColor, st.Fill, initial); ok {
+			a.format("Fill color", func(s *sheet.Style) { s.Fill = hex })
+		}
+	} else if hex, ok := a.pickColor(r, menuColor, st.Color, a.textColor); ok {
 		a.format("Text color", func(s *sheet.Style) { s.Color = hex })
 	}
 }
@@ -1731,7 +1791,7 @@ func (a *App) borders(r uint16) {
 		sel.To.Row = min(sel.To.Row, max(rows-1, sel.From.Row))
 		sel.To.Col = min(sel.To.Col, max(cols-1, sel.From.Col))
 	}
-	thin := sheet.Border{Line: sheet.BorderThin}
+	line := a.pen // the line of all presets but thick and double
 	kind := int(r - menuBorder - 1)
 	a.doc.Format(a.si, sel, "Borders", func(s *sheet.Style) {})
 	// Each cell's borders depend on where it is in the range; Format
@@ -1751,21 +1811,21 @@ func (a *App) borders(r uint16) {
 	}
 	switch kind {
 	case 0: // all
-		set(sel, func(s *sheet.Style) { s.Top, s.Bottom, s.Left, s.Right = thin, thin, thin, thin })
+		set(sel, func(s *sheet.Style) { s.Top, s.Bottom, s.Left, s.Right = line, line, line, line })
 	case 1:
-		outside(thin)
+		outside(line)
 	case 2:
-		outside(sheet.Border{Line: sheet.BorderThick})
+		outside(sheet.Border{Line: sheet.BorderThick, Color: a.pen.Color})
 	case 3:
-		set(row(sel.To.Row), func(s *sheet.Style) { s.Bottom = thin })
+		set(row(sel.To.Row), func(s *sheet.Style) { s.Bottom = line })
 	case 4:
-		set(row(sel.From.Row), func(s *sheet.Style) { s.Top = thin })
+		set(row(sel.From.Row), func(s *sheet.Style) { s.Top = line })
 	case 5:
-		set(col(sel.From.Col), func(s *sheet.Style) { s.Left = thin })
+		set(col(sel.From.Col), func(s *sheet.Style) { s.Left = line })
 	case 6:
-		set(col(sel.To.Col), func(s *sheet.Style) { s.Right = thin })
+		set(col(sel.To.Col), func(s *sheet.Style) { s.Right = line })
 	case 7:
-		set(row(sel.To.Row), func(s *sheet.Style) { s.Bottom = sheet.Border{Line: sheet.BorderDouble} })
+		set(row(sel.To.Row), func(s *sheet.Style) { s.Bottom = sheet.Border{Line: sheet.BorderDouble, Color: a.pen.Color} })
 	case 8:
 		set(sel, func(s *sheet.Style) {
 			s.Top, s.Bottom, s.Left, s.Right = sheet.Border{}, sheet.Border{}, sheet.Border{}, sheet.Border{}

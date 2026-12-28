@@ -119,8 +119,9 @@ func (tb *Toolbar) build() {
 	tc.split, tc.swatch = true, &textColor
 	fc := small(cmdFillColor, "highlight", "Fill color")
 	fc.split, fc.swatch = true, &fillColor
+	penColor := uint32(noFill)
 	borders := small(cmdBorders, "border_all", "Borders")
-	borders.split = true
+	borders.split, borders.swatch = true, &penColor
 	sum := glyph(cmdAutoSum, "\u03a3", "Sum (Alt+=)")
 	sum.split = true
 

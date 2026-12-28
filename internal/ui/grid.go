@@ -1514,18 +1514,6 @@ func drawBorder(hdc uintptr, b sheet.Border, x0, y0, x1, y1 int32, horizontal bo
 	} else if darkMode {
 		c = colors.cellText
 	}
-	width := int32(1)
-	style := uintptr(0) // PS_SOLID
-	switch b.Line {
-	case sheet.BorderMedium:
-		width = 2
-	case sheet.BorderThick:
-		width = 3
-	case sheet.BorderDashed:
-		style = 1
-	case sheet.BorderDotted:
-		style = 2
-	}
 	if b.Line == sheet.BorderDouble {
 		if horizontal {
 			line(hdc, x0, y0-1, x1, y1-1, c)
@@ -1536,16 +1524,38 @@ func drawBorder(hdc uintptr, b sheet.Border, x0, y0, x1, y1 int32, horizontal bo
 		}
 		return
 	}
-	pen, _, _ := procCreatePen.Call(style, uintptr(width), uintptr(c))
-	old, _, _ := procSelectObject.Call(hdc, pen)
-	procMoveToEx.Call(hdc, uintptr(x0), uintptr(y0), 0)
-	if horizontal {
-		procLineTo.Call(hdc, uintptr(x1+1), uintptr(y1))
-	} else {
-		procLineTo.Call(hdc, uintptr(x1), uintptr(y1+1))
+	width, dashes := linePattern(b.Line)
+	// The line is width pixels thick around y0 (or x0) and runs from x0 to x1
+	// (or y0 to y1), both included. The dashes keep their place on the
+	// sheet, so that they go on from one cell to the next.
+	from, to, across := x0, x1+1, y0
+	if !horizontal {
+		from, to, across = y0, y1+1, x0
 	}
-	procSelectObject.Call(hdc, old)
-	procDeleteObject.Call(pen)
+	dash := func(a, b int32) {
+		rc := win.RECT{Left: a, Right: b, Top: across - width/2, Bottom: across - width/2 + width}
+		if !horizontal {
+			rc = win.RECT{Top: a, Bottom: b, Left: across - width/2, Right: across - width/2 + width}
+		}
+		fillRect(hdc, &rc, c)
+	}
+	if dashes == nil {
+		dash(from, to)
+		return
+	}
+	period := int32(0)
+	for _, d := range dashes {
+		period += d
+	}
+	pos := from - (from%period+period)%period // the start of the period of from
+	for pos < to {
+		for i, d := range dashes {
+			if i%2 == 0 && pos+d > from && pos < to {
+				dash(max(pos, from), min(pos+d, to))
+			}
+			pos += d
+		}
+	}
 }
 
 func (g *Grid) paintSelection(hdc uintptr, rows, cols []span) {

@@ -19,13 +19,20 @@ const (
 
 // Border line styles, as in Excel; 0 is none.
 const (
-	BorderNone   = 0
-	BorderThin   = 1
-	BorderMedium = 2
-	BorderThick  = 5
-	BorderDouble = 6
-	BorderDashed = 3
-	BorderDotted = 4
+	BorderNone             = 0
+	BorderThin             = 1
+	BorderMedium           = 2
+	BorderDashed           = 3
+	BorderDotted           = 4
+	BorderThick            = 5
+	BorderDouble           = 6
+	BorderHair             = 7
+	BorderMediumDashed     = 8
+	BorderDashDot          = 9
+	BorderMediumDashDot    = 10
+	BorderDashDotDot       = 11
+	BorderMediumDashDotDot = 12
+	BorderSlantDashDot     = 13
 )
 
 // Border is one side of a cell's border.
