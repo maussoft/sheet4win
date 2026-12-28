@@ -1624,7 +1624,15 @@ func (a *App) borderMenu() win.HMENU {
 	cur := a.pen
 	colors, _ := win.CreatePopupMenu()
 	colorItems(colors, menuPen, cur.Color, "&Automatic")
-	appendMenu(m, mfPopup, uintptr(colors), "Line &color")
+	// The two submenus show the pen: its colour and its line in that colour.
+	ink := uint32(0x000000)
+	if c, ok := rgb(cur.Color); ok {
+		ink = c
+	}
+	appendMenu(m, mfPopup, uintptr(colors), "Line &color: "+colorName(cur.Color))
+	if n, err := m.GetMenuItemCount(); err == nil {
+		setMenuBitmapAt(m, n-1, swatchBitmap(ink, int(px(14)), int(px(14)), 0x808080, false))
+	}
 	styles, _ := win.CreatePopupMenu()
 	for _, ls := range lineStyles {
 		flags := uintptr(mfString)
@@ -1633,9 +1641,18 @@ func (a *App) borderMenu() win.HMENU {
 		}
 		id := menuLine + uint16(ls.line)
 		appendMenu(styles, flags, uintptr(id), ls.name)
-		setMenuBitmap(styles, id, lineBitmap(ls.line, int(px(48)), int(px(14)), ls.line == cur.Line))
+		setMenuBitmap(styles, id, lineBitmap(ls.line, 0x000000, int(px(48)), int(px(14)), ls.line == cur.Line))
 	}
-	appendMenu(m, mfPopup, uintptr(styles), "Line &style")
+	style := ""
+	for _, ls := range lineStyles {
+		if ls.line == cur.Line {
+			style = ls.name
+		}
+	}
+	appendMenu(m, mfPopup, uintptr(styles), "Line &style: "+style)
+	if n, err := m.GetMenuItemCount(); err == nil {
+		setMenuBitmapAt(m, n-1, lineBitmap(cur.Line, ink, int(px(14)), int(px(14)), false))
+	}
 	return m
 }
 
@@ -1773,6 +1790,18 @@ func colorItems(m win.HMENU, base uint16, cur, first string) {
 	appendMenu(m, mfString, uintptr(base+colorMore), "&More colors...")
 }
 
+// colorName is the name of a colour (RRGGBB) in the colour menus.
+func colorName(hex string) string {
+	c, ok := rgb(hex)
+	if !ok {
+		return "Automatic"
+	}
+	if i := slices.Index(palette16, c); i >= 0 {
+		return paletteNames[i]
+	}
+	return "#" + hexColor(c)
+}
+
 // The IDs of a colour menu after its palette, added to its base.
 const (
 	colorCur  = 0x10 // the colour now, when it is not in palette16
@@ -1801,7 +1830,13 @@ func (a *App) pickColor(r, base uint16, cur string, initial uint32) (string, boo
 	return "", false
 }
 
-func setMenuBitmap(m win.HMENU, id uint16, bmp uintptr) {
+func setMenuBitmap(m win.HMENU, id uint16, bmp uintptr) { menuBitmap(m, uint32(id), false, bmp) }
+
+// setMenuBitmapAt sets the bitmap of the menu item at a position, for items
+// without an ID such as submenus.
+func setMenuBitmapAt(m win.HMENU, pos int, bmp uintptr) { menuBitmap(m, uint32(pos), true, bmp) }
+
+func menuBitmap(m win.HMENU, item uint32, byPos bool, bmp uintptr) {
 	type menuItemInfo struct {
 		size, mask, ftype, state, id uint32
 		submenu, checked, unchecked  uintptr
@@ -1810,9 +1845,13 @@ func setMenuBitmap(m win.HMENU, id uint16, bmp uintptr) {
 		cch                          uint32
 		bmpItem                      uintptr
 	}
-	mii := menuItemInfo{mask: 0x0080, id: uint32(id), bmpItem: bmp} // MIIM_BITMAP
+	mii := menuItemInfo{mask: 0x0080, bmpItem: bmp} // MIIM_BITMAP
 	mii.size = uint32(unsafe.Sizeof(mii))
-	procSetMenuItemInfoW.Call(uintptr(m), uintptr(id), 0, uintptr(unsafe.Pointer(&mii)))
+	pos := uintptr(0)
+	if byPos {
+		pos = 1
+	}
+	procSetMenuItemInfoW.Call(uintptr(m), uintptr(item), pos, uintptr(unsafe.Pointer(&mii)))
 }
 
 // dropdown opens the menu of a split button of the toolbar.

@@ -247,10 +247,10 @@ func linePattern(line uint8) (width int32, dashes []int32) {
 	return 1, nil
 }
 
-// lineBitmap makes a picture of a border line style for a menu item: a
-// black line on white with a gray frame, black when selected (as the check
-// mark of a menu item with a bitmap is not shown).
-func lineBitmap(line uint8, w, h int, selected bool) uintptr {
+// lineBitmap makes a picture of a border line style for a menu item: a line
+// of colour ink on white with a gray frame, black when selected (as the
+// check mark of a menu item with a bitmap is not shown).
+func lineBitmap(line uint8, ink uint32, w, h int, selected bool) uintptr {
 	bmp, pix := newDIB(w, h)
 	if bmp == 0 {
 		return 0
@@ -261,7 +261,12 @@ func lineBitmap(line uint8, w, h int, selected bool) uintptr {
 			pix[i], pix[i+1], pix[i+2], pix[i+3] = v, v, v, 0xFF
 		}
 	}
-	set := func(x, y int) { put(x, y, 0) }
+	set := func(x, y int) {
+		if x >= 0 && y >= 0 && x < w && y < h {
+			i := (y*w + x) * 4
+			pix[i], pix[i+1], pix[i+2], pix[i+3] = byte(ink>>16), byte(ink>>8), byte(ink), 0xFF
+		}
+	}
 	frame := byte(0x80)
 	if selected {
 		frame = 0
@@ -276,21 +281,29 @@ func lineBitmap(line uint8, w, h int, selected bool) uintptr {
 		}
 	}
 	mid := h / 2
+	margin := min(4, w/7) // between the line and the sides
 	if line == sheet.BorderDouble {
-		for x := 4; x < w-4; x++ {
+		for x := margin; x < w-margin; x++ {
 			set(x, mid-1)
 			set(x, mid+1)
 		}
 	} else {
 		width, dashes := linePattern(line)
-		for x := 4; x < w-4; x++ {
+		if w < 24 && dashes != nil { // halve the dashes, so that a few fit
+			small := make([]int32, len(dashes))
+			for i, d := range dashes {
+				small[i] = max(d/2, 1)
+			}
+			dashes = small
+		}
+		for x := margin; x < w-margin; x++ {
 			on := true
 			if dashes != nil {
 				period := int32(0)
 				for _, d := range dashes {
 					period += d
 				}
-				at := int32(x-4) % period
+				at := int32(x-margin) % period
 				for i, d := range dashes {
 					if at < d {
 						on = i%2 == 0
